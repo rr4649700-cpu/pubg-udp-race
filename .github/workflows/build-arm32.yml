@@ -1,0 +1,28 @@
+
+name: Build UDP Race ARM32
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install ARM32 compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-linux-gnueabi
+
+      - name: Build
+        run: |
+          arm-linux-gnueabi-gcc -static -O2 -Wall -o udp-race-arm32 udp_race.c
+          file udp-race-arm32
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: udp-race-arm32
+          path: udp-race-arm32
