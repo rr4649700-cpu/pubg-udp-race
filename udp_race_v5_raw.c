@@ -244,6 +244,17 @@ static int get_interface(int fd, const char *name, int *ifindex,
 static void log_mac(const char *label, const unsigned char *m) {
     fprintf(stderr,"%s=%02x:%02x:%02x:%02x:%02x:%02x ",label,m[0],m[1],m[2],m[3],m[4],m[5]);
 }
+static int probe_interface(const char *name) {
+    int fd=socket(AF_PACKET,SOCK_RAW,htons(ETH_P_ALL));
+    if(fd<0) { perror("AF_PACKET probe (CAP_NET_RAW required)"); return 1; }
+    int ifindex=0; size_t mtu=0; unsigned char mac[ETH_ALEN];
+    if(get_interface(fd,name,&ifindex,mac,&mtu)<0) { perror("interface probe"); close(fd); return 1; }
+    printf("PASS AF_PACKET raw socket available; interface=%s ifindex=%d mtu=%zu ip_forward=%d ",
+           name,ifindex,mtu,read_ip_forward());
+    for(int i=0;i<ETH_ALEN;i++) printf("%s%02x",i?":":"",mac[i]);
+    printf("\\n");
+    close(fd); return 0;
+}
 static int selftest(void) {
     unsigned char sm[ETH_ALEN]={2,0,0,0,0,1}, dm[ETH_ALEN]={2,0,0,0,0,2};
     unsigned char frame[2048]; uint32_t sip,dip;
@@ -263,6 +274,7 @@ static int selftest(void) {
 }
 int main(int argc, char **argv) {
     if(argc==2 && !strcmp(argv[1],"--selftest")) return selftest();
+    if(argc==3 && !strcmp(argv[1],"--probe")) return probe_interface(argv[2]);
     if(argc!=8 && argc!=9) {
         fprintf(stderr,"Usage: %s IFACE CONTAINER_IP IPAD_IP A_FIRST A_LAST B_FIRST B_LAST [IDLE_MS]\n",argv[0]); return 2;
     }
