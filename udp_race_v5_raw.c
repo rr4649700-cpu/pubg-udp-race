@@ -272,6 +272,22 @@ static int selftest(void) {
     if(checksum(ip,sizeof(*ip))!=0) return 4;
     const struct udphdr *uh=(const struct udphdr *)(frame+ETH_HLEN+sizeof(*ip));
     if(udp_checksum(sip,dip,(const unsigned char *)uh,ntohs(uh->len))!=0xffffu) return 5;
+    static long long au[65536],bu[65536];
+    flow f1,f2; memset(&f1,0,sizeof(f1)); memset(&f2,0,sizeof(f2));
+    udp_view v1; memset(&v1,0,sizeof(v1));
+    inet_pton(AF_INET,"172.16.0.254",&v1.src_ip); inet_pton(AF_INET,"203.0.113.9",&v1.dst_ip);
+    v1.src_port=50000; v1.dst_port=27015;
+    int na=40001,nb=40065;
+    if(create_flow(&f1,&v1,40001,40064,40065,40128,&na,&nb,au,bu,1000)) return 6;
+    v1.src_port=50001;
+    if(create_flow(&f2,&v1,40001,40064,40065,40128,&na,&nb,au,bu,1000)) return 7;
+    if(f1.a_port==f2.a_port || f1.b_port==f2.b_port || au[f1.a_port]!=LLONG_MAX || bu[f1.b_port]!=LLONG_MAX) return 8;
+    udp_view reply; memset(&reply,0,sizeof(reply)); reply.src_ip=f1.server_ip; reply.src_port=f1.server_port; reply.dst_port=(uint16_t)f1.a_port;
+    if(find_reply_flow((flow[]){f1,f2},&reply,40001,40064,40065,40128)!=0) return 9;
+    const unsigned char response[]={1,2,3,4};
+    if(duplicate_reply(&f1,response,sizeof(response),1000)) return 10;
+    if(!duplicate_reply(&f1,response,sizeof(response),1050)) return 11;
+    if(duplicate_reply(&f1,response,sizeof(response),1101)) return 12;
     printf("PASS raw Ethernet IPv4/UDP encode-parse-checksum selftest\n");
     return 0;
 }
