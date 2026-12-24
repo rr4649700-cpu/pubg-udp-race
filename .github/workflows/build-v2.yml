@@ -36,7 +36,7 @@ jobs:
       - name: Package build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: udp-race-v2-arm32
-          path: udp-race-v2-arm32
+          name: udp-race-v3-arm32
+          path: udp-race-v3-arm32
           if-no-files-found: error
           retention-days: 14
