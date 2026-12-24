@@ -25,7 +25,7 @@
 #define PORT_COOLDOWN_MS 30000
 #define POLL_MS 100
 #define FRAME_CAP 65536
-#define VLAN_8021Q 0x8100
+#define IP_DF 0x4000\n#define IP_MF 0x2000\n#define IP_OFFSET 0x1fff\n#define VLAN_8021Q 0x8100
 #define VLAN_8021AD 0x88a8
 
 typedef struct { uint32_t hash; uint16_t len; long long at; } fingerprint;
@@ -288,7 +288,7 @@ int main(int argc, char **argv) {
     signal(SIGINT,on_signal); signal(SIGTERM,on_signal);
     fprintf(stderr,"UDP Race V5 RAW iface=%s ifindex=%d mtu=%zu flows=%d idle=%d ",argv[1],ifindex,mtu,MAX_FLOWS,idle);
     log_mac("container-mac",own_mac); fprintf(stderr,"container=%s iPad=%s Dish=%d-%d LTE=%d-%d\n",argv[2],argv[3],af,al,bf,bl);
-    unsigned char frame[FRAME_CAP], out[FRAME_CAP];
+    unsigned char frame[FRAME_CAP];
     while(!stopping) {
         struct pollfd pfd={fd,POLLIN,0}; int pr=poll(&pfd,1,POLL_MS);
         long long now=now_ms(); expire_flows(fs,au,bu,now,idle);
