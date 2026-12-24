@@ -5,6 +5,7 @@
 #include <linux/if_packet.h>
 #include <linux/ip.h>
 #include <linux/udp.h>
+#include <limits.h>
 #include <net/if.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -209,6 +210,7 @@ static int create_flow(flow *f, const udp_view *v, int af, int al, int bf, int b
                        int *na, int *nb, long long *au, long long *bu, long long now) {
     int pa=alloc_port(af,al,na,au,now), pb=alloc_port(bf,bl,nb,bu,now);
     if(pa<0 || pb<0) { if(pa>=0) au[pa]=now+PORT_COOLDOWN_MS; if(pb>=0) bu[pb]=now+PORT_COOLDOWN_MS; errno=EADDRNOTAVAIL; return -1; }
+    au[pa]=LLONG_MAX; bu[pb]=LLONG_MAX;
     memset(f,0,sizeof(*f)); f->active=1; f->a_port=pa; f->b_port=pb;
     f->client_ip=v->src_ip; f->client_port=v->src_port;
     f->server_ip=v->dst_ip; f->server_port=v->dst_port; f->last_seen=now;
