@@ -186,7 +186,8 @@ int main(int argc, char **argv) {
         flow *f=&fs[i]; f->last_seen=now_ms(); f->rx_client++;
         ssize_t sa=sendto(f->a_fd,buf,(size_t)n,0,(struct sockaddr*)&target,sizeof(target)); int ea=errno;
         ssize_t sb=sendto(f->b_fd,buf,(size_t)n,0,(struct sockaddr*)&target,sizeof(target)); int eb=errno;
-        if(sa>=0) f->tx_a++; if(sb>=0) f->tx_b++;
+        if (sa >= 0) f->tx_a++;
+        if (sb >= 0) f->tx_b++;
         if(sa<0&&sb<0) fprintf(stderr,"DROP both-path-send-failed A=%s B=%s\n",strerror(ea),strerror(eb));
         else if(sa<0||sb<0) fprintf(stderr,"PATH_DEGRADED A=%s B=%s\n",sa<0?strerror(ea):"ok",sb<0?strerror(eb):"ok");
     }
