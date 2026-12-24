@@ -135,12 +135,12 @@ static size_t build_udp_frame(unsigned char *out, size_t cap,
     ip->version = 4; ip->ihl = 5; ip->tos = 0; ip->tot_len = htons((uint16_t)ip_len);
     ip->id = htons((uint16_t)packet_id++); ip->frag_off = htons(IP_DF);
     ip->ttl = 64; ip->protocol = IPPROTO_UDP; ip->saddr = src_ip; ip->daddr = dst_ip;
-    ip->check = checksum(ip, sizeof(*ip));
+    ip->check = htons(checksum(ip, sizeof(*ip)));
     struct udphdr *uh = (struct udphdr *)(out + ETH_HLEN + sizeof(*ip));
     uh->source = htons(src_port); uh->dest = htons(dst_port); uh->len = htons((uint16_t)udp_len);
     uh->check = 0;
     if (payload_len) memcpy((unsigned char *)uh + sizeof(*uh), payload, payload_len);
-    uh->check = udp_checksum(src_ip, dst_ip, (const unsigned char *)uh, udp_len);
+    uh->check = htons(udp_checksum(src_ip, dst_ip, (const unsigned char *)uh, udp_len));
     return frame_len;
 }
 static int send_udp_frame(int fd, int ifindex, const unsigned char *own_mac,
