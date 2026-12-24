@@ -12,24 +12,25 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install ARM32 compiler
+      - name: Install ARM32 soft-float compiler
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-arm-linux-gnueabihf
+          sudo apt-get install -y gcc-arm-linux-gnueabi
 
       - name: Compile UDP Race V2
         run: |
-          arm-linux-gnueabihf-gcc \
+          arm-linux-gnueabi-gcc \
             -O2 -Wall -Wextra \
-            -march=armv7-a -marm \
-            -mfpu=vfpv3-d16 -mfloat-abi=hard \
+            -march=armv5te -marm \
+            -mfloat-abi=soft \
             -static \
             udp_race_v2.c \
             -o udp-race-v2-arm32
 
-      - name: Verify binary
+      - name: Verify architecture
         run: |
           file udp-race-v2-arm32
+          arm-linux-gnueabi-readelf -A udp-race-v2-arm32
           chmod +x udp-race-v2-arm32
 
       - name: Upload ARM32 binary
