@@ -1,0 +1,349 @@
+#define _GNU_SOURCE
+#include <arpa/inet.h>
+#include <errno.h>
+#include <linux/if_ether.h>
+#include <linux/if_packet.h>
+#include <linux/ip.h>
+#include <linux/udp.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+
+#define MAX_FLOWS 32
+#define DEDUP_SLOTS 64
+#define DEDUP_WINDOW_MS 100
+#define DEFAULT_IDLE_MS 120000
+#define PORT_COOLDOWN_MS 30000
+#define POLL_MS 100
+#define FRAME_CAP 65536
+#define VLAN_8021Q 0x8100
+#define VLAN_8021AD 0x88a8
+
+typedef struct { uint32_t hash; uint16_t len; long long at; } fingerprint;
+typedef struct {
+    int active, a_port, b_port;
+    uint32_t client_ip, server_ip;
+    uint16_t client_port, server_port;
+    long long last_seen;
+    fingerprint seen[DEDUP_SLOTS];
+    unsigned int seen_next;
+    uint64_t rx_client, tx_a, tx_b, rx_a, rx_b, tx_client, dup_drop;
+} flow;
+typedef struct {
+    uint32_t src_ip, dst_ip;
+    uint16_t src_port, dst_port;
+    const unsigned char *payload;
+    size_t payload_len;
+    size_t l2_len;
+    const unsigned char *src_mac;
+} udp_view;
+
+static volatile sig_atomic_t stopping;
+static unsigned char router_mac[ETH_ALEN];
+static int have_router_mac;
+static unsigned int packet_id = 1;
+static uint64_t drop_oversize, drop_fragment, drop_unmatched, rx_other;
+
+static void on_signal(int sig) { (void)sig; stopping = 1; }
+
+static long long now_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts)) return 0;
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+static int parse_port(const char *s, int *v) {
+    char *e = NULL; errno = 0; long n = strtol(s, &e, 10);
+    if (errno || e == s || *e || n < 1 || n > 65535) return -1;
+    *v = (int)n; return 0;
+}
+static int parse_idle(const char *s, int *v) {
+    char *e = NULL; errno = 0; long n = strtol(s, &e, 10);
+    if (errno || e == s || *e || n < 1000 || n > 3600000) return -1;
+    *v = (int)n; return 0;
+}
+static uint16_t checksum(const void *data, size_t len) {
+    const unsigned char *p = data;
+    uint32_t sum = 0;
+    while (len > 1) { sum += ((uint16_t)p[0] << 8) | p[1]; p += 2; len -= 2; }
+    if (len) sum += (uint16_t)p[0] << 8;
+    while (sum >> 16) sum = (sum & 0xffffu) + (sum >> 16);
+    return (uint16_t)~sum;
+}
+static uint16_t udp_checksum(uint32_t src, uint32_t dst,
+                             const unsigned char *udp, size_t udp_len) {
+    uint32_t sum = 0;
+    const unsigned char *s = (const unsigned char *)&src;
+    const unsigned char *d = (const unsigned char *)&dst;
+    sum += ((uint16_t)s[0] << 8) | s[1]; sum += ((uint16_t)s[2] << 8) | s[3];
+    sum += ((uint16_t)d[0] << 8) | d[1]; sum += ((uint16_t)d[2] << 8) | d[3];
+    sum += IPPROTO_UDP; sum += (uint16_t)udp_len;
+    const unsigned char *p = udp; size_t n = udp_len;
+    while (n > 1) { sum += ((uint16_t)p[0] << 8) | p[1]; p += 2; n -= 2; }
+    if (n) sum += (uint16_t)p[0] << 8;
+    while (sum >> 16) sum = (sum & 0xffffu) + (sum >> 16);
+    uint16_t out = (uint16_t)~sum;
+    return out ? out : 0xffffu;
+}
+static int parse_udp_frame(const unsigned char *f, size_t n, udp_view *v) {
+    if (n < ETH_HLEN) return -1;
+    size_t off = ETH_HLEN;
+    uint16_t proto = (uint16_t)((f[12] << 8) | f[13]);
+    for (int tags = 0; tags < 2 && (proto == VLAN_8021Q || proto == VLAN_8021AD); tags++) {
+        if (n < off + 4) return -1;
+        proto = (uint16_t)((f[off + 2] << 8) | f[off + 3]);
+        off += 4;
+    }
+    if (proto != ETH_P_IP || n < off + sizeof(struct iphdr)) return -1;
+    const struct iphdr *ip = (const struct iphdr *)(f + off);
+    size_t ihl = (size_t)ip->ihl * 4u;
+    size_t total = ntohs(ip->tot_len);
+    if (ip->version != 4 || ihl < sizeof(*ip) || total < ihl + sizeof(struct udphdr) ||
+        total > n - off || ip->protocol != IPPROTO_UDP) return -1;
+    if (ntohs(ip->frag_off) & (IP_MF | IP_OFFSET)) return -2;
+    const struct udphdr *uh = (const struct udphdr *)(f + off + ihl);
+    size_t ulen = ntohs(uh->len);
+    if (ulen < sizeof(*uh) || ulen > total - ihl) return -1;
+    v->src_ip = ip->saddr; v->dst_ip = ip->daddr;
+    v->src_port = ntohs(uh->source); v->dst_port = ntohs(uh->dest);
+    v->payload = f + off + ihl + sizeof(*uh);
+    v->payload_len = ulen - sizeof(*uh);
+    v->l2_len = off; v->src_mac = f + 6;
+    return 0;
+}
+static size_t build_udp_frame(unsigned char *out, size_t cap,
+                              const unsigned char *src_mac, const unsigned char *dst_mac,
+                              uint32_t src_ip, uint32_t dst_ip,
+                              uint16_t src_port, uint16_t dst_port,
+                              const unsigned char *payload, size_t payload_len) {
+    size_t udp_len = sizeof(struct udphdr) + payload_len;
+    size_t ip_len = sizeof(struct iphdr) + udp_len;
+    size_t frame_len = ETH_HLEN + ip_len;
+    if (frame_len > cap || ip_len > 65535u || udp_len > 65535u) return 0;
+    memset(out, 0, frame_len);
+    memcpy(out, dst_mac, ETH_ALEN); memcpy(out + ETH_ALEN, src_mac, ETH_ALEN);
+    out[12] = (unsigned char)(ETH_P_IP >> 8); out[13] = (unsigned char)ETH_P_IP;
+    struct iphdr *ip = (struct iphdr *)(out + ETH_HLEN);
+    ip->version = 4; ip->ihl = 5; ip->tos = 0; ip->tot_len = htons((uint16_t)ip_len);
+    ip->id = htons((uint16_t)packet_id++); ip->frag_off = htons(IP_DF);
+    ip->ttl = 64; ip->protocol = IPPROTO_UDP; ip->saddr = src_ip; ip->daddr = dst_ip;
+    ip->check = checksum(ip, sizeof(*ip));
+    struct udphdr *uh = (struct udphdr *)(out + ETH_HLEN + sizeof(*ip));
+    uh->source = htons(src_port); uh->dest = htons(dst_port); uh->len = htons((uint16_t)udp_len);
+    uh->check = 0;
+    if (payload_len) memcpy((unsigned char *)uh + sizeof(*uh), payload, payload_len);
+    uh->check = udp_checksum(src_ip, dst_ip, (const unsigned char *)uh, udp_len);
+    return frame_len;
+}
+static int send_udp_frame(int fd, int ifindex, const unsigned char *own_mac,
+                          const unsigned char *gw_mac, uint32_t src_ip, uint32_t dst_ip,
+                          uint16_t src_port, uint16_t dst_port,
+                          const unsigned char *payload, size_t payload_len,
+                          size_t mtu) {
+    unsigned char frame[FRAME_CAP];
+    if (payload_len + sizeof(struct iphdr) + sizeof(struct udphdr) > mtu) {
+        drop_oversize++; return -1;
+    }
+    size_t n = build_udp_frame(frame, sizeof(frame), own_mac, gw_mac, src_ip, dst_ip,
+                               src_port, dst_port, payload, payload_len);
+    if (!n) { errno = EMSGSIZE; return -1; }
+    struct sockaddr_ll to; memset(&to, 0, sizeof(to));
+    to.sll_family = AF_PACKET; to.sll_protocol = htons(ETH_P_IP);
+    to.sll_ifindex = ifindex; to.sll_halen = ETH_ALEN;
+    memcpy(to.sll_addr, gw_mac, ETH_ALEN);
+    ssize_t sent = sendto(fd, frame, n, 0, (struct sockaddr *)&to, sizeof(to));
+    return sent == (ssize_t)n ? 0 : -1;
+}
+static uint32_t packet_hash(const unsigned char *p, size_t n) {
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < n; i++) { h ^= p[i]; h *= 16777619u; }
+    return h;
+}
+static int duplicate_reply(flow *f, const unsigned char *p, size_t n, long long now) {
+    uint32_t h = packet_hash(p, n);
+    for (int i = 0; i < DEDUP_SLOTS; i++) {
+        fingerprint *x = &f->seen[i];
+        if (x->at && now - x->at <= DEDUP_WINDOW_MS && x->hash == h && x->len == n) return 1;
+    }
+    fingerprint *x = &f->seen[f->seen_next++ % DEDUP_SLOTS];
+    x->hash = h; x->len = (uint16_t)n; x->at = now;
+    return 0;
+}
+static int same_flow(const flow *f, const udp_view *v) {
+    return f->active && f->client_ip == v->src_ip && f->client_port == v->src_port &&
+           f->server_ip == v->dst_ip && f->server_port == v->dst_port;
+}
+static int find_client_flow(flow *fs, const udp_view *v) {
+    for (int i=0;i<MAX_FLOWS;i++) if (same_flow(&fs[i],v)) return i;
+    return -1;
+}
+static int find_reply_flow(flow *fs, const udp_view *v, int af, int al, int bf, int bl) {
+    for (int i=0;i<MAX_FLOWS;i++) {
+        flow *f=&fs[i];
+        if (!f->active || f->server_ip != v->src_ip || f->server_port != v->src_port) continue;
+        if (f->a_port == v->dst_port || f->b_port == v->dst_port) return i;
+    }
+    (void)af; (void)al; (void)bf; (void)bl;
+    return -1;
+}
+static int alloc_port(int first, int last, int *next, long long *used, long long now) {
+    int count=last-first+1;
+    for(int i=0;i<count;i++) {
+        int p=*next; (*next)++; if(*next>last) *next=first;
+        if(used[p]<=now) return p;
+    }
+    return -1;
+}
+static int create_flow(flow *f, const udp_view *v, int af, int al, int bf, int bl,
+                       int *na, int *nb, long long *au, long long *bu, long long now) {
+    int pa=alloc_port(af,al,na,au,now), pb=alloc_port(bf,bl,nb,bu,now);
+    if(pa<0 || pb<0) { if(pa>=0) au[pa]=now+PORT_COOLDOWN_MS; if(pb>=0) bu[pb]=now+PORT_COOLDOWN_MS; errno=EADDRNOTAVAIL; return -1; }
+    memset(f,0,sizeof(*f)); f->active=1; f->a_port=pa; f->b_port=pb;
+    f->client_ip=v->src_ip; f->client_port=v->src_port;
+    f->server_ip=v->dst_ip; f->server_port=v->dst_port; f->last_seen=now;
+    return 0;
+}
+static void expire_flows(flow *fs, long long *au, long long *bu, long long now, int idle) {
+    for(int i=0;i<MAX_FLOWS;i++) if(fs[i].active && now-fs[i].last_seen>=idle) {
+        au[fs[i].a_port]=now+PORT_COOLDOWN_MS; bu[fs[i].b_port]=now+PORT_COOLDOWN_MS;
+        fprintf(stderr,"FLOW_EXPIRE client_port=%u server_port=%u\n",fs[i].client_port,fs[i].server_port);
+        memset(&fs[i],0,sizeof(fs[i]));
+    }
+}
+static int read_ip_forward(void) {
+    FILE *fp=fopen("/proc/sys/net/ipv4/ip_forward","r");
+    if(!fp) return -1;
+    int v=-1; if(fscanf(fp,"%d",&v)!=1) v=-1; fclose(fp); return v;
+}
+static int get_interface(int fd, const char *name, int *ifindex,
+                         unsigned char *mac, size_t *mtu) {
+    struct ifreq ifr; memset(&ifr,0,sizeof(ifr));
+    if(strlen(name)>=IFNAMSIZ) { errno=EINVAL; return -1; }
+    strcpy(ifr.ifr_name,name);
+    if(ioctl(fd,SIOCGIFINDEX,&ifr)<0) return -1;
+    *ifindex=ifr.ifr_ifindex;
+    if(ioctl(fd,SIOCGIFHWADDR,&ifr)<0) return -1;
+    memcpy(mac,ifr.ifr_hwaddr.sa_data,ETH_ALEN);
+    if(ioctl(fd,SIOCGIFMTU,&ifr)<0) return -1;
+    *mtu=(size_t)ifr.ifr_mtu;
+    return 0;
+}
+static void log_mac(const char *label, const unsigned char *m) {
+    fprintf(stderr,"%s=%02x:%02x:%02x:%02x:%02x:%02x ",label,m[0],m[1],m[2],m[3],m[4],m[5]);
+}
+static int selftest(void) {
+    unsigned char sm[ETH_ALEN]={2,0,0,0,0,1}, dm[ETH_ALEN]={2,0,0,0,0,2};
+    unsigned char frame[2048]; uint32_t sip,dip;
+    inet_pton(AF_INET,"172.31.255.2",&sip); inet_pton(AF_INET,"203.0.113.9",&dip);
+    const unsigned char payload[]={0x50,0x55,0x42,0x47,0x00,0x7f};
+    size_t n=build_udp_frame(frame,sizeof(frame),sm,dm,sip,dip,40001,27015,payload,sizeof(payload));
+    if(!n) return 1;
+    udp_view v; if(parse_udp_frame(frame,n,&v)) return 2;
+    if(v.src_ip!=sip || v.dst_ip!=dip || v.src_port!=40001 || v.dst_port!=27015 ||
+       v.payload_len!=sizeof(payload) || memcmp(v.payload,payload,sizeof(payload))) return 3;
+    const struct iphdr *ip=(const struct iphdr *)(frame+ETH_HLEN);
+    if(checksum(ip,sizeof(*ip))!=0) return 4;
+    const struct udphdr *uh=(const struct udphdr *)(frame+ETH_HLEN+sizeof(*ip));
+    if(udp_checksum(sip,dip,(const unsigned char *)uh,ntohs(uh->len))!=0xffffu) return 5;
+    printf("PASS raw Ethernet IPv4/UDP encode-parse-checksum selftest\n");
+    return 0;
+}
+int main(int argc, char **argv) {
+    if(argc==2 && !strcmp(argv[1],"--selftest")) return selftest();
+    if(argc!=8 && argc!=9) {
+        fprintf(stderr,"Usage: %s IFACE CONTAINER_IP IPAD_IP A_FIRST A_LAST B_FIRST B_LAST [IDLE_MS]\n",argv[0]); return 2;
+    }
+    int af,al,bf,bl,idle=DEFAULT_IDLE_MS;
+    if(parse_port(argv[4],&af)||parse_port(argv[5],&al)||parse_port(argv[6],&bf)||
+       parse_port(argv[7],&bl)||(argc==9&&parse_idle(argv[8],&idle))||
+       af>al||bf>bl||(af<=bl&&bf<=al)||al-af+1<MAX_FLOWS||bl-bf+1<MAX_FLOWS) {
+        fprintf(stderr,"Invalid ranges: disjoint pools, each at least %d ports; idle 1000..3600000ms\n",MAX_FLOWS); return 2;
+    }
+    uint32_t container_ip, ipad_ip;
+    if(inet_pton(AF_INET,argv[2],&container_ip)!=1||inet_pton(AF_INET,argv[3],&ipad_ip)!=1) {
+        fprintf(stderr,"Container and iPad addresses must be IPv4\n"); return 2;
+    }
+    int forwarding=read_ip_forward();
+    if(forwarding!=0) {
+        fprintf(stderr,"Refusing to start: /proc/sys/net/ipv4/ip_forward must be 0 (read=%d)\n",forwarding); return 1;
+    }
+    int fd=socket(AF_PACKET,SOCK_RAW,htons(ETH_P_ALL));
+    if(fd<0) { perror("AF_PACKET socket (CAP_NET_RAW required)"); return 1; }
+    int ifindex=0; size_t mtu=0; unsigned char own_mac[ETH_ALEN];
+    if(get_interface(fd,argv[1],&ifindex,own_mac,&mtu)<0) { perror("interface"); close(fd); return 1; }
+    struct sockaddr_ll bind_addr; memset(&bind_addr,0,sizeof(bind_addr));
+    bind_addr.sll_family=AF_PACKET; bind_addr.sll_protocol=htons(ETH_P_ALL); bind_addr.sll_ifindex=ifindex;
+    if(bind(fd,(struct sockaddr *)&bind_addr,sizeof(bind_addr))<0) { perror("packet bind"); close(fd); return 1; }
+    int rcvbuf=4*1024*1024; (void)setsockopt(fd,SOL_SOCKET,SO_RCVBUF,&rcvbuf,sizeof(rcvbuf));
+    flow fs[MAX_FLOWS]; memset(fs,0,sizeof(fs));
+    long long au[65536]={0},bu[65536]={0}; int na=af,nb=bf;
+    signal(SIGINT,on_signal); signal(SIGTERM,on_signal);
+    fprintf(stderr,"UDP Race V5 RAW iface=%s ifindex=%d mtu=%zu flows=%d idle=%d ",argv[1],ifindex,mtu,MAX_FLOWS,idle);
+    log_mac("container-mac",own_mac); fprintf(stderr,"container=%s iPad=%s Dish=%d-%d LTE=%d-%d\n",argv[2],argv[3],af,al,bf,bl);
+    unsigned char frame[FRAME_CAP], out[FRAME_CAP];
+    while(!stopping) {
+        struct pollfd pfd={fd,POLLIN,0}; int pr=poll(&pfd,1,POLL_MS);
+        long long now=now_ms(); expire_flows(fs,au,bu,now,idle);
+        if(pr<0) { if(errno==EINTR) continue; perror("poll"); break; }
+        if(!pr || !(pfd.revents&POLLIN)) continue;
+        struct sockaddr_ll from; socklen_t fl=sizeof(from);
+        ssize_t n=recvfrom(fd,frame,sizeof(frame),0,(struct sockaddr *)&from,&fl);
+        if(n<0) { if(errno==EINTR) continue; perror("recvfrom"); break; }
+        if(from.sll_pkttype==PACKET_OUTGOING || (size_t)n<ETH_HLEN) continue;
+        udp_view v; int parsed=parse_udp_frame(frame,(size_t)n,&v);
+        if(parsed==-2) { drop_fragment++; continue; }
+        if(parsed) { rx_other++; continue; }
+        if(!have_router_mac) { memcpy(router_mac,v.src_mac,ETH_ALEN); have_router_mac=1; }
+        if(v.src_ip==ipad_ip && v.dst_ip!=container_ip) {
+            int i=find_client_flow(fs,&v);
+            if(i<0) {
+                for(int j=0;j<MAX_FLOWS;j++) if(!fs[j].active) { i=j; break; }
+                if(i<0) { drop_unmatched++; continue; }
+                if(create_flow(&fs[i],&v,af,al,bf,bl,&na,&nb,au,bu,now)<0) { drop_unmatched++; continue; }
+                fprintf(stderr,"FLOW_NEW client_port=%u server=%s:%u path_ports=%d/%d\n",
+                    v.src_port,inet_ntoa(*(struct in_addr *)&v.dst_ip),v.dst_port,fs[i].a_port,fs[i].b_port);
+            }
+            flow *f=&fs[i]; f->last_seen=now; f->rx_client++;
+            int sa=send_udp_frame(fd,ifindex,own_mac,router_mac,container_ip,f->server_ip,
+                                  (uint16_t)f->a_port,f->server_port,v.payload,v.payload_len,mtu);
+            if(!sa) f->tx_a++;
+            int sb=send_udp_frame(fd,ifindex,own_mac,router_mac,container_ip,f->server_ip,
+                                  (uint16_t)f->b_port,f->server_port,v.payload,v.payload_len,mtu);
+            if(!sb) f->tx_b++;
+            if(sa<0&&sb<0) fprintf(stderr,"DROP both-path-send-failed client_port=%u\n",f->client_port);
+            else if(sa<0||sb<0) fprintf(stderr,"PATH_DEGRADED client_port=%u A=%d B=%d\n",f->client_port,sa,sb);
+            continue;
+        }
+        if(v.dst_ip==container_ip && ((v.dst_port>=af&&v.dst_port<=al)||(v.dst_port>=bf&&v.dst_port<=bl))) {
+            int i=find_reply_flow(fs,&v,af,al,bf,bl);
+            if(i<0) { drop_unmatched++; continue; }
+            flow *f=&fs[i];
+            if(v.dst_port==f->a_port) f->rx_a++; else if(v.dst_port==f->b_port) f->rx_b++; else continue;
+            if(duplicate_reply(f,v.payload,v.payload_len,now)) { f->dup_drop++; continue; }
+            int sent=send_udp_frame(fd,ifindex,own_mac,router_mac,v.src_ip,f->client_ip,
+                                    v.src_port,f->client_port,v.payload,v.payload_len,mtu);
+            if(!sent) { f->tx_client++; f->last_seen=now; }
+            else fprintf(stderr,"DROP reply-forward-failed client_port=%u\n",f->client_port);
+            continue;
+        }
+        rx_other++;
+    }
+    for(int i=0;i<MAX_FLOWS;i++) if(fs[i].active)
+        fprintf(stderr,"FLOW_END client_port=%u server_port=%u tx=%llu/%llu rx=%llu/%llu forwarded=%llu dup=%llu\n",
+            fs[i].client_port,fs[i].server_port,(unsigned long long)fs[i].tx_a,
+            (unsigned long long)fs[i].tx_b,(unsigned long long)fs[i].rx_a,
+            (unsigned long long)fs[i].rx_b,(unsigned long long)fs[i].tx_client,
+            (unsigned long long)fs[i].dup_drop);
+    fprintf(stderr,"STOP drops_oversize=%llu drops_fragment=%llu drops_unmatched=%llu other=%llu\n",
+        (unsigned long long)drop_oversize,(unsigned long long)drop_fragment,
+        (unsigned long long)drop_unmatched,(unsigned long long)rx_other);
+    close(fd); return 0;
+}
