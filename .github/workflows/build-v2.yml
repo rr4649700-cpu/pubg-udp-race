@@ -1,40 +1,46 @@
-
-name: Build UDP Race V2 ARM32
-
+name: Build UDP Race V2 ARM32 Diagnostic
 on:
   workflow_dispatch:
-
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Install ARM32 soft-float compiler
+      - name: Install ARM32 compiler and tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-arm-linux-gnueabi
-
+          sudo apt-get install -y gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi
+      - name: Check compiler configuration
+        run: |
+          arm-linux-gnueabi-gcc -v
+          arm-linux-gnueabi-gcc -Q --help=target | grep -E 'march=|mfloat-abi=|mfpu='
       - name: Compile UDP Race V2
         run: |
           arm-linux-gnueabi-gcc \
-            -O2 -Wall -Wextra \
-            -march=armv5te -marm \
+            -O2 \
+            -Wall -Wextra \
+            -std=c11 \
+            -march=armv5te \
+            -marm \
             -mfloat-abi=soft \
+            -msoft-float \
             -static \
+            -fno-tree-vectorize \
             udp_race_v2.c \
             -o udp-race-v2-arm32
-
-      - name: Verify architecture
+      - name: Verify executable
         run: |
-          file udp-race-v2-arm32
-          arm-linux-gnueabi-readelf -A udp-race-v2-arm32
           chmod +x udp-race-v2-arm32
-
-      - name: Upload ARM32 binary
+          file udp-race-v2-arm32
+          arm-linux-gnueabi-readelf -h udp-race-v2-arm32
+          arm-linux-gnueabi-readelf -A udp-race-v2-arm32
+          arm-linux-gnueabi-objdump -d udp-race-v2-arm32 > disassembly.txt
+          head -80 disassembly.txt
+      - name: Upload diagnostic artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: udp-race-v2-arm32
-          path: udp-race-v2-arm32
+          name: udp-race-v2-arm32-diagnostic
+          path: |
+            udp-race-v2-arm32
+            disassembly.txt
