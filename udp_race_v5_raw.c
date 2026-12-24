@@ -249,11 +249,14 @@ static int probe_interface(const char *name) {
     if(fd<0) { perror("AF_PACKET probe (CAP_NET_RAW required)"); return 1; }
     int ifindex=0; size_t mtu=0; unsigned char mac[ETH_ALEN];
     if(get_interface(fd,name,&ifindex,mac,&mtu)<0) { perror("interface probe"); close(fd); return 1; }
-    printf("PASS AF_PACKET raw socket available; interface=%s ifindex=%d mtu=%zu ip_forward=%d ",
-           name,ifindex,mtu,read_ip_forward());
+    int forwarding=read_ip_forward();
+    printf("AF_PACKET raw socket available; interface=%s ifindex=%d mtu=%zu ip_forward=%d ",name,ifindex,mtu,forwarding);
     for(int i=0;i<ETH_ALEN;i++) printf("%s%02x",i?":":"",mac[i]);
     printf("\\n");
-    close(fd); return 0;
+    close(fd);
+    if(forwarding!=0) { fprintf(stderr,"Probe failed: ip_forward must be 0\\n"); return 2; }
+    printf("PASS raw-socket capability and safe forwarding state\\n");
+    return 0;
 }
 static int selftest(void) {
     unsigned char sm[ETH_ALEN]={2,0,0,0,0,1}, dm[ETH_ALEN]={2,0,0,0,0,2};
