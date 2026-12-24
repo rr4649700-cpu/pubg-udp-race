@@ -25,7 +25,10 @@
 #define PORT_COOLDOWN_MS 30000
 #define POLL_MS 100
 #define FRAME_CAP 65536
-#define IP_DF 0x4000\n#define IP_MF 0x2000\n#define IP_OFFSET 0x1fff\n#define VLAN_8021Q 0x8100
+#define IP_DF 0x4000
+#define IP_MF 0x2000
+#define IP_OFFSET 0x1fff
+#define VLAN_8021Q 0x8100
 #define VLAN_8021AD 0x88a8
 
 typedef struct { uint32_t hash; uint16_t len; long long at; } fingerprint;
@@ -308,6 +311,8 @@ int main(int argc, char **argv) {
                 for(int j=0;j<MAX_FLOWS;j++) if(!fs[j].active) { i=j; break; }
                 if(i<0) { drop_unmatched++; continue; }
                 if(create_flow(&fs[i],&v,af,al,bf,bl,&na,&nb,au,bu,now)<0) { drop_unmatched++; continue; }
+                char server_ip[INET_ADDRSTRLEN]="?";
+                (void)inet_ntop(AF_INET,&v.dst_ip,server_ip,sizeof(server_ip));
                 fprintf(stderr,"FLOW_NEW client_port=%u server=%s:%u path_ports=%d/%d\n",
                     v.src_port,server_ip,v.dst_port,fs[i].a_port,fs[i].b_port);
             }
