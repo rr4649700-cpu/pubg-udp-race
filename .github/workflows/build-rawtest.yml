@@ -1,1 +1,70 @@
 
+name: Build RAW packet capability test ARM32
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install ARM compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi
+
+      - name: Create test source
+        run: |
+          cat > rawtest.c <<'EOF'
+          #include <stdio.h>
+          #include <errno.h>
+          #include <string.h>
+          #include <unistd.h>
+          #include <sys/socket.h>
+          #include <linux/if_packet.h>
+          #include <net/ethernet.h>
+          #include <arpa/inet.h>
+
+          int main(void) {
+              int s = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
+              if (s < 0) {
+                  fprintf(stderr, "RAW_PACKET_FAILED: %s\n", strerror(errno));
+                  return 1;
+              }
+              puts("RAW_PACKET_SUPPORTED");
+              close(s);
+              return 0;
+          }
+          EOF
+
+      - name: Compile ARM32
+        run: |
+          arm-linux-gnueabi-gcc \
+            -O0 -Wall -Wextra -std=c11 \
+            -march=armv5te -marm \
+            -mfloat-abi=soft -msoft-float \
+            -fno-tree-vectorize -static \
+            rawtest.c -o rawtest-arm32
+
+          file rawtest-arm32
+          arm-linux-gnueabi-readelf -h rawtest-arm32
+
+      - name: Publish binary
+        run: |
+          mkdir -p dist
+          cp rawtest-arm32 dist/rawtest-arm32
+          chmod +x dist/rawtest-arm32
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add dist/rawtest-arm32
+          git commit -m "Build ARM32 raw packet capability test"
+          git push
