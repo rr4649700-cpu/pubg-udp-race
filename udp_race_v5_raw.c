@@ -252,10 +252,10 @@ static int probe_interface(const char *name) {
     int forwarding=read_ip_forward();
     printf("AF_PACKET raw socket available; interface=%s ifindex=%d mtu=%zu ip_forward=%d ",name,ifindex,mtu,forwarding);
     for(int i=0;i<ETH_ALEN;i++) printf("%s%02x",i?":":"",mac[i]);
-    printf("\\n");
+    printf("\n");
     close(fd);
-    if(forwarding!=0) { fprintf(stderr,"Probe failed: ip_forward must be 0\\n"); return 2; }
-    printf("PASS raw-socket capability and safe forwarding state\\n");
+    if(forwarding!=0) { fprintf(stderr,"Probe failed: ip_forward must be 0\n"); return 2; }
+    printf("PASS raw-socket capability and safe forwarding state\n");
     return 0;
 }
 static int selftest(void) {
