@@ -178,7 +178,8 @@ int main(int argc, char **argv) {
 
         int fa = udp_bound(argv[5], pa), fb = udp_bound(argv[5], pb);
         if (fa < 0 || fb < 0) {
-            if (fa >= 0) close(fa); if (fb >= 0) close(fb);
+            if (fa >= 0) close(fa);
+            if (fb >= 0) close(fb);
             a_used[pa] = b_used[pb] = now_ms() + PORT_COOLDOWN_MS;
             fprintf(stderr, "drop: bind path socket: %s\n", strerror(errno)); continue;
         }
