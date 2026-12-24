@@ -1,38 +1,31 @@
-name: Build UDP Race V2 ARM32 Direct
+name: ARM32 CPU Diagnostic
 on:
   workflow_dispatch:
-permissions:
-  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
       - name: Install compiler
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi
-      - name: Compile
+          sudo apt-get install -y gcc-arm-linux-gnueabi
+      - name: Build minimal test
         run: |
+          cat > test.c <<'EOF'
+          #include <stdio.h>
+          int main(void) {
+              puts("ARM32 TEST OK");
+              return 0;
+          }
+          EOF
           arm-linux-gnueabi-gcc \
-            -O2 -Wall -Wextra -std=c11 \
-            -march=armv5te -marm \
+            -O0 -march=armv5te -marm \
             -mfloat-abi=soft -msoft-float \
-            -static -fno-tree-vectorize \
-            udp_race_v2.c \
-            -o udp-race-v2-arm32
-      - name: Verify
-        run: |
-          chmod +x udp-race-v2-arm32
-          file udp-race-v2-arm32
-          arm-linux-gnueabi-readelf -h udp-race-v2-arm32
-      - name: Publish direct binary
-        run: |
-          mkdir -p dist
-          cp udp-race-v2-arm32 dist/udp-race-v2-arm32
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add dist/udp-race-v2-arm32
-          git commit -m "Publish UDP Race V2 ARM32 binary" || true
-          git push
+            -static test.c -o arm-test
+          file arm-test
+          arm-linux-gnueabi-readelf -h arm-test
+      - name: Upload test
+        uses: actions/upload-artifact@v4
+        with:
+          name: arm32-test
+          path: arm-test
