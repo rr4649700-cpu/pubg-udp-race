@@ -38,7 +38,7 @@ The process crafts two Ethernet/IPv4/UDP frames:
 - destination IP:port copied from the original iPad datagram;
 - Ethernet destination: router bridge MAC `20:6B:C4:E4:A6:98`.
 
-RouterOS then steers those copies using the existing `UDP-RACE-DISH` and `UDP-RACE-IPHONE` mangle rules, but those rules currently match only source ports `40001` and `40002`. A later, separately reviewed RouterOS plan must expand them to the two ranges above. Do not apply that change now.
+RouterOS then steers those copies using the existing `UDP-RACE-DISH` and `UDP-RACE-IPHONE` mangle rules, but those rules currently match only source ports `40001` and `40002`. A later, separately reviewed RouterOS plan must expand them to `40001-40064` for Dish and `40065-40128` for LTE. Do not apply that change now.
 
 The existing Dish masquerade is present. The LTE masquerade was INVALID only because `lte1` was disconnected; it must be rechecked after the iPhone is connected.
 
