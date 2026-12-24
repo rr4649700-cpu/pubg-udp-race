@@ -53,7 +53,7 @@ This makes the iPad see the expected remote endpoint as the UDP source. The Rout
 
 ## Capability and safety gates
 
-1. Probe whether the current `privileged=no` BusyBox container can open `AF_PACKET/SOCK_RAW`. Do not assume it can.
+1. Probe whether the current `privileged=no` BusyBox container can open `AF_PACKET/SOCK_RAW` by running `udp_race_v5_raw --probe veth-test` inside it. This is read-only: it opens and closes a raw socket, reports the interface MAC/MTU and checks `ip_forward`. Do not assume the capability is available.
 2. Verify IPv4 forwarding inside the container is disabled, so the intercepted original packet cannot loop back to RouterOS.
 3. If raw sockets are denied, stop and review the security implications of `privileged=yes`; do not enable it automatically.
 4. Verify RouterOS `action=route` sends a test packet to the container without changing its destination tuple.
