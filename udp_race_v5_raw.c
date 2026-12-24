@@ -272,6 +272,13 @@ static int selftest(void) {
     if(checksum(ip,sizeof(*ip))!=0) return 4;
     const struct udphdr *uh=(const struct udphdr *)(frame+ETH_HLEN+sizeof(*ip));
     if(udp_checksum(sip,dip,(const unsigned char *)uh,ntohs(uh->len))!=0xffffu) return 5;
+    unsigned char vlan[2048];
+    memcpy(vlan,frame,12); vlan[12]=0x81; vlan[13]=0x00; vlan[14]=0; vlan[15]=1; vlan[16]=0x08; vlan[17]=0x00;
+    memcpy(vlan+18,frame+ETH_HLEN,n-ETH_HLEN);
+    if(parse_udp_frame(vlan,n+4,&v)) return 13;
+    if(v.src_port!=40001 || v.dst_port!=27015) return 14;
+    struct iphdr *vip=(struct iphdr *)(vlan+18); vip->frag_off=htons(IP_MF);
+    if(parse_udp_frame(vlan,n+4,&v)!=-2) return 15;
     static long long au[65536],bu[65536];
     flow f1,f2; memset(&f1,0,sizeof(f1)); memset(&f2,0,sizeof(f2));
     udp_view v1; memset(&v1,0,sizeof(v1));
