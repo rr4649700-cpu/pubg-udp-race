@@ -1,15 +1,25 @@
+
 name: ARM32 CPU Diagnostic
+
 on:
   workflow_dispatch:
+
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
       - name: Install compiler
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-arm-linux-gnueabi
-      - name: Build minimal test
+
+      - name: Build test
         run: |
           cat > test.c <<'EOF'
           #include <stdio.h>
@@ -18,14 +28,22 @@ jobs:
               return 0;
           }
           EOF
+
           arm-linux-gnueabi-gcc \
             -O0 -march=armv5te -marm \
             -mfloat-abi=soft -msoft-float \
             -static test.c -o arm-test
+
           file arm-test
           arm-linux-gnueabi-readelf -h arm-test
-      - name: Upload test
-        uses: actions/upload-artifact@v4
-        with:
-          name: arm32-test
-          path: arm-test
+
+      - name: Publish raw binary
+        run: |
+          mkdir -p dist
+          cp arm-test dist/arm-test
+          chmod +x dist/arm-test
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add dist/arm-test
+          git commit -m "Publish ARM32 diagnostic binary" || true
+          git push
