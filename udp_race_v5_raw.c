@@ -309,7 +309,7 @@ int main(int argc, char **argv) {
                 if(i<0) { drop_unmatched++; continue; }
                 if(create_flow(&fs[i],&v,af,al,bf,bl,&na,&nb,au,bu,now)<0) { drop_unmatched++; continue; }
                 fprintf(stderr,"FLOW_NEW client_port=%u server=%s:%u path_ports=%d/%d\n",
-                    v.src_port,inet_ntoa(*(struct in_addr *)&v.dst_ip),v.dst_port,fs[i].a_port,fs[i].b_port);
+                    v.src_port,server_ip,v.dst_port,fs[i].a_port,fs[i].b_port);
             }
             flow *f=&fs[i]; f->last_seen=now; f->rx_client++;
             int sa=send_udp_frame(fd,ifindex,own_mac,router_mac,container_ip,f->server_ip,
