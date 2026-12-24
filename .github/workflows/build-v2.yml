@@ -1,3 +1,4 @@
+
 name: Build UDP Race V2 ARM32
 
 on:
@@ -20,6 +21,8 @@ jobs:
         run: |
           arm-linux-gnueabihf-gcc \
             -O2 -Wall -Wextra \
+            -march=armv7-a -marm \
+            -mfpu=vfpv3-d16 -mfloat-abi=hard \
             -static \
             udp_race_v2.c \
             -o udp-race-v2-arm32
