@@ -1,5 +1,5 @@
 
-name: ARM32 CPU Diagnostic
+name: UDP Race V2 ARM32 Direct Build
 
 on:
   workflow_dispatch:
@@ -10,40 +10,270 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install compiler
+      - name: Install ARM compiler
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-arm-linux-gnueabi
+          sudo apt-get install -y gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi
 
-      - name: Build test
+      - name: Create UDP Race source
         run: |
-          cat > test.c <<'EOF'
+          cat > udp_race_v2.c <<'EOF'
+          #define _GNU_SOURCE
+          #include <arpa/inet.h>
+          #include <errno.h>
+          #include <poll.h>
+          #include <stdint.h>
           #include <stdio.h>
-          int main(void) {
-              puts("ARM32 TEST OK");
+          #include <stdlib.h>
+          #include <string.h>
+          #include <sys/socket.h>
+          #include <time.h>
+          #include <unistd.h>
+
+          #define MAX_PACKET 65507
+
+          static long long now_ms(void) {
+              struct timespec t;
+              if (clock_gettime(CLOCK_MONOTONIC, &t) != 0) return 0;
+              return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+          }
+
+          static int port_number(const char *s) {
+              char *end;
+              long v = strtol(s, &end, 10);
+              if (!s[0] || *end || v < 1 || v > 65535) return -1;
+              return (int)v;
+          }
+
+          static int make_udp(const char *ip, int port) {
+              int fd = socket(AF_INET, SOCK_DGRAM, 0);
+              if (fd < 0) {
+                  perror("socket");
+                  return -1;
+              }
+
+              struct sockaddr_in a;
+              memset(&a, 0, sizeof(a));
+              a.sin_family = AF_INET;
+              a.sin_port = htons((uint16_t)port);
+
+              if (inet_pton(AF_INET, ip, &a.sin_addr) != 1) {
+                  fprintf(stderr, "Invalid source IP: %s\n", ip);
+                  close(fd);
+                  return -1;
+              }
+
+              if (bind(fd, (struct sockaddr *)&a, sizeof(a)) < 0) {
+                  perror("bind source socket");
+                  close(fd);
+                  return -1;
+              }
+
+              return fd;
+          }
+
+          static int same_peer(const struct sockaddr_in *a,
+                               const struct sockaddr_in *b) {
+              return a->sin_family == b->sin_family &&
+                     a->sin_port == b->sin_port &&
+                     a->sin_addr.s_addr == b->sin_addr.s_addr;
+          }
+
+          static void drain(int fd) {
+              unsigned char b[MAX_PACKET];
+              for (;;) {
+                  ssize_t n = recv(fd, b, sizeof(b), MSG_DONTWAIT);
+                  if (n >= 0) continue;
+                  if (errno == EINTR) continue;
+                  break;
+              }
+          }
+
+          int main(int argc, char **argv) {
+              if (argc != 8 && argc != 9) {
+                  fprintf(stderr,
+                    "Usage: %s LISTEN_IP LISTEN_PORT TARGET_IP TARGET_PORT SOURCE_IP PORT_A PORT_B [TIMEOUT_MS]\n",
+                    argv[0]);
+                  return 2;
+              }
+
+              int listen_port = port_number(argv[2]);
+              int target_port = port_number(argv[4]);
+              int port_a = port_number(argv[6]);
+              int port_b = port_number(argv[7]);
+              int timeout = argc == 9 ? atoi(argv[8]) : 1200;
+
+              if (listen_port < 0 || target_port < 0 ||
+                  port_a < 0 || port_b < 0 ||
+                  port_a == port_b || timeout < 50 || timeout > 10000) {
+                  fprintf(stderr, "Invalid port or timeout\n");
+                  return 2;
+              }
+
+              struct sockaddr_in listen_addr, target;
+              memset(&listen_addr, 0, sizeof(listen_addr));
+              memset(&target, 0, sizeof(target));
+
+              listen_addr.sin_family = AF_INET;
+              listen_addr.sin_port = htons((uint16_t)listen_port);
+              target.sin_family = AF_INET;
+              target.sin_port = htons((uint16_t)target_port);
+
+              if (inet_pton(AF_INET, argv[1], &listen_addr.sin_addr) != 1 ||
+                  inet_pton(AF_INET, argv[3], &target.sin_addr) != 1) {
+                  fprintf(stderr, "Invalid IPv4 address\n");
+                  return 2;
+              }
+
+              int client_fd = socket(AF_INET, SOCK_DGRAM, 0);
+              if (client_fd < 0) {
+                  perror("listener socket");
+                  return 1;
+              }
+
+              if (bind(client_fd, (struct sockaddr *)&listen_addr,
+                       sizeof(listen_addr)) < 0) {
+                  perror("listener bind");
+                  close(client_fd);
+                  return 1;
+              }
+
+              int a_fd = make_udp(argv[5], port_a);
+              int b_fd = make_udp(argv[5], port_b);
+
+              if (a_fd < 0 || b_fd < 0) {
+                  if (a_fd >= 0) close(a_fd);
+                  if (b_fd >= 0) close(b_fd);
+                  close(client_fd);
+                  return 1;
+              }
+
+              fprintf(stderr,
+                "UDP Race V2 listening %s:%d target %s:%d\n",
+                argv[1], listen_port, argv[3], target_port);
+              fprintf(stderr,
+                "Path A source port=%d | Path B source port=%d\n",
+                port_a, port_b);
+              fprintf(stderr,
+                "Lab prototype: one outstanding request at a time.\n");
+
+              unsigned char packet[MAX_PACKET];
+              unsigned char reply[MAX_PACKET];
+
+              for (;;) {
+                  struct sockaddr_in client;
+                  socklen_t client_len = sizeof(client);
+
+                  ssize_t n = recvfrom(client_fd, packet, sizeof(packet), 0,
+                      (struct sockaddr *)&client, &client_len);
+
+                  if (n < 0) {
+                      if (errno == EINTR) continue;
+                      perror("recvfrom");
+                      break;
+                  }
+
+                  drain(a_fd);
+                  drain(b_fd);
+
+                  ssize_t sa = sendto(a_fd, packet, (size_t)n, 0,
+                      (struct sockaddr *)&target, sizeof(target));
+                  int ea = errno;
+
+                  ssize_t sb = sendto(b_fd, packet, (size_t)n, 0,
+                      (struct sockaddr *)&target, sizeof(target));
+                  int eb = errno;
+
+                  if (sa < 0 && sb < 0) {
+                      fprintf(stderr, "Both sends failed: %s | %s\n",
+                          strerror(ea), strerror(eb));
+                      continue;
+                  }
+
+                  struct pollfd p[2] = {
+                      { a_fd, POLLIN, 0 },
+                      { b_fd, POLLIN, 0 }
+                  };
+
+                  long long deadline = now_ms() + timeout;
+                  int winner = -1;
+                  ssize_t rn = -1;
+
+                  while (now_ms() < deadline) {
+                      int remain = (int)(deadline - now_ms());
+                      int pr = poll(p, 2, remain > 0 ? remain : 0);
+
+                      if (pr < 0 && errno == EINTR) continue;
+                      if (pr <= 0) break;
+
+                      for (int i = 0; i < 2; i++) {
+                          if (!(p[i].revents & POLLIN)) continue;
+
+                          struct sockaddr_in from;
+                          socklen_t fl = sizeof(from);
+
+                          rn = recvfrom(p[i].fd, reply, sizeof(reply), 0,
+                              (struct sockaddr *)&from, &fl);
+
+                          if (rn >= 0 && same_peer(&from, &target)) {
+                              winner = i;
+                              break;
+                          }
+                      }
+
+                      if (winner >= 0) break;
+                  }
+
+                  if (winner >= 0) {
+                      if (sendto(client_fd, reply, (size_t)rn, 0,
+                          (struct sockaddr *)&client, client_len) < 0) {
+                          perror("forward reply");
+                      }
+
+                      fprintf(stderr, "Winner=%c bytes=%ld\n",
+                          winner == 0 ? 'A' : 'B', (long)rn);
+
+                      drain(a_fd);
+                      drain(b_fd);
+                  } else {
+                      fprintf(stderr, "Timeout: no response\n");
+                  }
+              }
+
+              close(a_fd);
+              close(b_fd);
+              close(client_fd);
               return 0;
           }
           EOF
 
+      - name: Compile ARM32
+        run: |
           arm-linux-gnueabi-gcc \
-            -O0 -march=armv5te -marm \
+            -O0 -Wall -Wextra -std=c11 \
+            -march=armv5te -marm \
             -mfloat-abi=soft -msoft-float \
-            -static test.c -o arm-test
+            -fno-tree-vectorize \
+            -static udp_race_v2.c \
+            -o udp-race-v2-arm32
 
-          file arm-test
-          arm-linux-gnueabi-readelf -h arm-test
+          file udp-race-v2-arm32
+          arm-linux-gnueabi-readelf -h udp-race-v2-arm32
 
-      - name: Publish raw binary
+      - name: Publish binary
         run: |
           mkdir -p dist
-          cp arm-test dist/arm-test
-          chmod +x dist/arm-test
+          cp udp-race-v2-arm32 dist/udp-race-v2-arm32
+          chmod +x dist/udp-race-v2-arm32
+
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add dist/arm-test
-          git commit -m "Publish ARM32 diagnostic binary" || true
+
+          git add dist/udp-race-v2-arm32
+          git commit -m "Build UDP Race V2 ARM32"
           git push
