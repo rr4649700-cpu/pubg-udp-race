@@ -1,0 +1,36 @@
+name: Build UDP Race V2 ARM32
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install ARM32 compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-linux-gnueabihf
+
+      - name: Compile UDP Race V2
+        run: |
+          arm-linux-gnueabihf-gcc \
+            -O2 -Wall -Wextra \
+            -static \
+            udp_race_v2.c \
+            -o udp-race-v2-arm32
+
+      - name: Verify binary
+        run: |
+          file udp-race-v2-arm32
+          chmod +x udp-race-v2-arm32
+
+      - name: Upload ARM32 binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: udp-race-v2-arm32
+          path: udp-race-v2-arm32
