@@ -1,0 +1,32 @@
+name: UDP Race V4 ARM32 and integration tests
+on:
+  push:
+    branches: [feature/udp-race-v4-session]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ARM32 compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi
+      - name: Host strict build
+        run: gcc -O2 -Wall -Wextra -Werror -std=c11 udp_race_v4.c -o udp-race-v4-host
+      - name: Local stable-flow integration test
+        run: python3 tests/test_udp_race_v4.py ./udp-race-v4-host
+      - name: ARM32 static build
+        run: |
+          arm-linux-gnueabi-gcc -O2 -Wall -Wextra -Werror -std=c11 -march=armv5te -marm -mfloat-abi=soft -msoft-float -fno-tree-vectorize -static udp_race_v4.c -o udp-race-v4-arm32
+          file udp-race-v4-arm32
+          arm-linux-gnueabi-readelf -h udp-race-v4-arm32
+      - name: Upload ARM32 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: udp-race-v4-arm32
+          path: udp-race-v4-arm32
+          if-no-files-found: error
+          retention-days: 14
