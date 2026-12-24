@@ -1,5 +1,5 @@
 
-name: Build RAW packet capability test ARM32
+name: Build RAW capture test ARM32
 
 on:
   workflow_dispatch:
@@ -20,26 +20,81 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi
 
-      - name: Create test source
+      - name: Create capture test
         run: |
-          cat > rawtest.c <<'EOF'
+          cat > rawcap.c <<'EOF'
           #include <stdio.h>
-          #include <errno.h>
+          #include <stdlib.h>
           #include <string.h>
+          #include <errno.h>
           #include <unistd.h>
+          #include <poll.h>
+          #include <arpa/inet.h>
           #include <sys/socket.h>
+          #include <net/if.h>
           #include <linux/if_packet.h>
           #include <net/ethernet.h>
-          #include <arpa/inet.h>
 
           int main(void) {
-              int s = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
-              if (s < 0) {
-                  fprintf(stderr, "RAW_PACKET_FAILED: %s\n", strerror(errno));
+              const char *iface = "veth-test";
+              unsigned int index = if_nametoindex(iface);
+
+              if (index == 0) {
+                  perror("INTERFACE_NOT_FOUND");
                   return 1;
               }
-              puts("RAW_PACKET_SUPPORTED");
-              close(s);
+
+              int fd = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
+              if (fd < 0) {
+                  perror("RAW_SOCKET_FAILED");
+                  return 1;
+              }
+
+              struct sockaddr_ll addr;
+              memset(&addr, 0, sizeof(addr));
+              addr.sll_family = AF_PACKET;
+              addr.sll_protocol = htons(ETH_P_ALL);
+              addr.sll_ifindex = (int)index;
+
+              if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+                  perror("RAW_BIND_FAILED");
+                  close(fd);
+                  return 1;
+              }
+
+              printf("RAW_CAPTURE_READY interface=%s index=%u\n",
+                     iface, index);
+              puts("Listening for 20 seconds...");
+
+              struct pollfd pfd;
+              pfd.fd = fd;
+              pfd.events = POLLIN;
+
+              unsigned char buffer[2048];
+              int count = 0;
+
+              while (count < 20) {
+                  int result = poll(&pfd, 1, 1000);
+
+                  if (result < 0) {
+                      if (errno == EINTR) continue;
+                      perror("POLL_FAILED");
+                      break;
+                  }
+
+                  if (result == 0) continue;
+
+                  ssize_t n = recv(fd, buffer, sizeof(buffer), 0);
+                  if (n > 0) {
+                      count++;
+                      printf("PACKET_CAPTURED number=%d bytes=%ld\n",
+                             count, (long)n);
+                      fflush(stdout);
+                  }
+              }
+
+              printf("CAPTURE_FINISHED total=%d\n", count);
+              close(fd);
               return 0;
           }
           EOF
@@ -51,20 +106,19 @@ jobs:
             -march=armv5te -marm \
             -mfloat-abi=soft -msoft-float \
             -fno-tree-vectorize -static \
-            rawtest.c -o rawtest-arm32
+            rawcap.c -o rawcap-arm32
 
-          file rawtest-arm32
-          arm-linux-gnueabi-readelf -h rawtest-arm32
+          file rawcap-arm32
 
       - name: Publish binary
         run: |
           mkdir -p dist
-          cp rawtest-arm32 dist/rawtest-arm32
-          chmod +x dist/rawtest-arm32
+          cp rawcap-arm32 dist/rawcap-arm32
+          chmod +x dist/rawcap-arm32
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git add dist/rawtest-arm32
-          git commit -m "Build ARM32 raw packet capability test"
+          git add dist/rawcap-arm32
+          git commit -m "Build ARM32 raw capture test"
           git push
