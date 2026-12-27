@@ -21,8 +21,12 @@
 
 #define MAX_FLOWS 128
 #define DEDUP_SLOTS 64
-#define DEDUP_WINDOW_MS 10
-#define MAX_RX_BATCH 64
+#define DEFAULT_DEDUP_MS 10
+#define MIN_DEDUP_MS 5
+#define MAX_DEDUP_MS 1000
+#define RACE_WINDOW_MS 1000
+#define RACE_SLOTS 256
+#define MAX_RX_BATCH 128
 #define DEFAULT_IDLE_MS 120000
 #define PORT_COOLDOWN_MS 30000
 #define POLL_MS 100
@@ -34,6 +38,7 @@
 #define VLAN_8021AD 0x88a8
 
 typedef struct { uint32_t hash; uint16_t len; long long at; unsigned char prefix[16]; unsigned char path; } fingerprint;
+typedef fingerprint race_fingerprint;
 typedef struct {
     int active, a_port, b_port;
     uint32_t client_ip, server_ip;
@@ -41,6 +46,9 @@ typedef struct {
     long long last_seen;
     fingerprint seen[DEDUP_SLOTS];
     unsigned int seen_next;
+    race_fingerprint race_seen[RACE_SLOTS];
+    unsigned int race_next;
+    uint64_t race_matched, dish_first, lte_first, race_gap_sum_ms, race_gap_max_ms;
     uint64_t rx_client, tx_a, tx_b, rx_a, rx_b, tx_client, dup_drop;
 } flow;
 typedef struct {
@@ -60,6 +68,8 @@ static uint64_t drop_oversize, drop_fragment, drop_unmatched, rx_other;
 static uint64_t rx_frames_seen, rx_outgoing_ignored, tx_errors, rx_batches, max_rx_batch, drops_flow_full, drops_port_exhausted;
 static uint64_t kernel_tp_packets, packet_socket_drops;
 static int actual_rcvbuf;
+static unsigned int dedup_window_ms = DEFAULT_DEDUP_MS;
+static uint64_t race_total, race_dish_first, race_lte_first;
 
 static void on_signal(int sig) { (void)sig; stopping = 1; }
 
@@ -73,6 +83,7 @@ static int parse_port(const char *s, int *v) {
     if (errno || e == s || *e || n < 1 || n > 65535) return -1;
     *v = (int)n; return 0;
 }
+static int parse_dedup(const char *s,unsigned int *v) { char *e=NULL; errno=0; long n=strtol(s,&e,10); if(errno||e==s||*e||n<MIN_DEDUP_MS||n>MAX_DEDUP_MS)return -1; *v=(unsigned int)n; return 0; }
 static int parse_idle(const char *s, int *v) {
     char *e = NULL; errno = 0; long n = strtol(s, &e, 10);
     if (errno || e == s || *e || n < 1000 || n > 3600000) return -1;
@@ -175,11 +186,12 @@ static uint32_t packet_hash(const unsigned char *p, size_t n) {
     for (size_t i = 0; i < n; i++) { h ^= p[i]; h *= 16777619u; }
     return h;
 }
+static void observe_race(flow *f,const unsigned char *p,size_t n,long long now,unsigned char path) { uint32_t h=packet_hash(p,n); for(int i=0;i<RACE_SLOTS;i++){ fingerprint *x=&f->race_seen[i]; if(x->at&&x->path!=path&&now>=x->at&&now-x->at<=RACE_WINDOW_MS&&x->hash==h&&x->len==n&&!memcmp(x->prefix,p,n<sizeof(x->prefix)?n:sizeof(x->prefix))){ uint64_t g=(uint64_t)(now-x->at); f->race_matched++; if(x->path==1){f->dish_first++;race_dish_first++;}else{f->lte_first++;race_lte_first++;} f->race_gap_sum_ms+=g; if(g>f->race_gap_max_ms)f->race_gap_max_ms=g; race_total++; x->at=0; return; }} fingerprint *x=&f->race_seen[f->race_next++%RACE_SLOTS]; x->hash=h;x->len=(uint16_t)n;x->at=now;x->path=path;memset(x->prefix,0,sizeof(x->prefix));memcpy(x->prefix,p,n<sizeof(x->prefix)?n:sizeof(x->prefix)); }
 static int duplicate_reply(flow *f, const unsigned char *p, size_t n, long long now, unsigned char path) {
     uint32_t h = packet_hash(p, n);
     for (int i = 0; i < DEDUP_SLOTS; i++) {
         fingerprint *x = &f->seen[i];
-        if (x->at && x->path != path && now >= x->at && now - x->at <= DEDUP_WINDOW_MS && x->hash == h && x->len == n && !memcmp(x->prefix, p, n < sizeof(x->prefix) ? n : sizeof(x->prefix))) return 1;
+        if (x->at && x->path != path && now >= x->at && now - x->at <= dedup_window_ms && x->hash == h && x->len == n && !memcmp(x->prefix, p, n < sizeof(x->prefix) ? n : sizeof(x->prefix))) return 1;
     }
     fingerprint *x = &f->seen[f->seen_next++ % DEDUP_SLOTS];
     x->hash = h; x->len = (uint16_t)n; x->at = now; x->path = path; memset(x->prefix, 0, sizeof(x->prefix)); memcpy(x->prefix, p, n < sizeof(x->prefix) ? n : sizeof(x->prefix));
@@ -307,12 +319,12 @@ static int selftest(void) {
 int main(int argc, char **argv) {
     if(argc==2 && !strcmp(argv[1],"--selftest")) return selftest();
     if(argc==3 && !strcmp(argv[1],"--probe")) return probe_interface(argv[2]);
-    if(argc!=8 && argc!=9) {
-        fprintf(stderr,"Usage: %s IFACE CONTAINER_IP IPAD_IP A_FIRST A_LAST B_FIRST B_LAST [IDLE_MS]\n",argv[0]); return 2;
+    if(argc!=8 && argc!=9 && argc!=10) {
+        fprintf(stderr,"Usage: %s IFACE CONTAINER_IP IPAD_IP A_FIRST A_LAST B_FIRST B_LAST [IDLE_MS] [DEDUP_MS]\n",argv[0]); return 2;
     }
     int af,al,bf,bl,idle=DEFAULT_IDLE_MS;
     if(parse_port(argv[4],&af)||parse_port(argv[5],&al)||parse_port(argv[6],&bf)||
-       parse_port(argv[7],&bl)||(argc==9&&parse_idle(argv[8],&idle))||
+       parse_port(argv[7],&bl)||(argc>=9&&parse_idle(argv[8],&idle))||(argc==10&&parse_dedup(argv[9],&dedup_window_ms))||
        af>al||bf>bl||(af<=bl&&bf<=al)||al-af+1<MAX_FLOWS||bl-bf+1<MAX_FLOWS) {
         fprintf(stderr,"Invalid ranges: disjoint pools, each at least %d ports; idle 1000..3600000ms\n",MAX_FLOWS); return 2;
     }
@@ -336,7 +348,7 @@ int main(int argc, char **argv) {
     flow fs[MAX_FLOWS]; memset(fs,0,sizeof(fs));
     long long au[65536]={0},bu[65536]={0}; int na=af,nb=bf;
     signal(SIGINT,on_signal); signal(SIGTERM,on_signal);
-    fprintf(stderr,"UDP Race V5 PRO RAW iface=%s ifindex=%d mtu=%zu flows=%d idle=%d dedup_ms=%d rcvbuf=%d ",argv[1],ifindex,mtu,MAX_FLOWS,idle,DEDUP_WINDOW_MS,actual_rcvbuf);
+    fprintf(stderr,"UDP Race V5 PRO RAW iface=%s ifindex=%d mtu=%zu flows=%d idle=%d dedup_ms=%d rcvbuf=%d ",argv[1],ifindex,mtu,MAX_FLOWS,idle,dedup_window_ms,actual_rcvbuf);
     log_mac("container-mac",own_mac); fprintf(stderr,"container=%s iPad=%s Dish=%d-%d LTE=%d-%d\n",argv[2],argv[3],af,al,bf,bl);
     unsigned char frame[FRAME_CAP];
     while(!stopping) {
@@ -385,6 +397,7 @@ int main(int argc, char **argv) {
             flow *f=&fs[i]; f->last_seen=now;
             unsigned char path=(v.dst_port==f->a_port)?1:2;
             if(path==1) f->rx_a++; else if(path==2) f->rx_b++; else continue;
+            observe_race(f,v.payload,v.payload_len,now,path);
             if(duplicate_reply(f,v.payload,v.payload_len,now,path)) { f->dup_drop++; continue; }
             int sent=send_udp_frame(fd,ifindex,own_mac,router_mac,v.src_ip,f->client_ip,
                                     v.src_port,f->client_port,v.payload,v.payload_len,mtu);
