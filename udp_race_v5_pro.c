@@ -57,7 +57,7 @@ static unsigned char router_mac[ETH_ALEN];
 static int have_router_mac;
 static unsigned int packet_id = 1;
 static uint64_t drop_oversize, drop_fragment, drop_unmatched, rx_other;
-static uint64_t rx_packets_in, rx_outgoing_ignored, tx_errors, rx_batches, max_rx_batch, flow_evictions, drops_flow_full, drops_port_exhausted;
+static uint64_t rx_frames_seen, rx_outgoing_ignored, tx_errors, rx_batches, max_rx_batch, drops_flow_full, drops_port_exhausted;
 static uint64_t kernel_tp_packets, packet_socket_drops;
 static int actual_rcvbuf;
 
@@ -196,7 +196,7 @@ static int find_client_flow(flow *fs, const udp_view *v) {
 static int find_reply_flow(flow *fs, const udp_view *v, int af, int al, int bf, int bl) {
     for (int i=0;i<MAX_FLOWS;i++) {
         flow *f=&fs[i];
-        if (!f->active || f->server_ip != v->src_ip || f->server_port != v->src_port) continue;
+        if (!f->active || f->server_ip != v->src_ip) continue;
         if (f->a_port == v->dst_port || f->b_port == v->dst_port) return i;
     }
     (void)af; (void)al; (void)bf; (void)bl;
@@ -295,6 +295,8 @@ static int selftest(void) {
     if(f1.a_port==f2.a_port || f1.b_port==f2.b_port || au[f1.a_port]!=LLONG_MAX || bu[f1.b_port]!=LLONG_MAX) return 8;
     udp_view reply; memset(&reply,0,sizeof(reply)); reply.src_ip=f1.server_ip; reply.src_port=f1.server_port; reply.dst_port=(uint16_t)f1.a_port;
     if(find_reply_flow((flow[]){f1,f2},&reply,40001,40064,40065,40128)!=0) return 9;
+    reply.src_port=(uint16_t)(f1.server_port+1);
+    if(find_reply_flow((flow[]){f1,f2},&reply,40001,40064,40065,40128)!=0) return 16;
     const unsigned char response[]={1,2,3,4};
     if(duplicate_reply(&f1,response,sizeof(response),1000,1)) return 10;
     if(!duplicate_reply(&f1,response,sizeof(response),1005,2)) return 11;
@@ -347,7 +349,7 @@ int main(int argc, char **argv) {
         struct sockaddr_ll from; socklen_t fl=sizeof(from);
         ssize_t n=recvfrom(fd,frame,sizeof(frame),MSG_DONTWAIT,(struct sockaddr *)&from,&fl);
         if(n<0) { if(errno==EAGAIN||errno==EWOULDBLOCK) break; if(errno==EINTR) continue; perror("recvfrom"); stopping=1; break; }
-        batch++; rx_packets_in++;
+        batch++; rx_frames_seen++;
         long long now=now_ms();
         if(from.sll_pkttype==PACKET_OUTGOING) { rx_outgoing_ignored++; continue; }
         if((size_t)n<ETH_HLEN) continue;
@@ -369,10 +371,10 @@ int main(int argc, char **argv) {
             flow *f=&fs[i]; f->last_seen=now; f->rx_client++;
             int sa=send_udp_frame(fd,ifindex,own_mac,router_mac,container_ip,f->server_ip,
                                   (uint16_t)f->a_port,f->server_port,v.payload,v.payload_len,mtu);
-            if(!sa) f->tx_a++;
+            if(!sa) f->tx_a++; else tx_errors++;
             int sb=send_udp_frame(fd,ifindex,own_mac,router_mac,container_ip,f->server_ip,
                                   (uint16_t)f->b_port,f->server_port,v.payload,v.payload_len,mtu);
-            if(!sb) f->tx_b++;
+            if(!sb) f->tx_b++; else tx_errors++;
             if(sa<0&&sb<0) fprintf(stderr,"DROP both-path-send-failed client_port=%u\n",f->client_port);
             else if(sa<0||sb<0) fprintf(stderr,"PATH_DEGRADED client_port=%u A=%d B=%d\n",f->client_port,sa,sb);
             continue;
@@ -402,7 +404,7 @@ int main(int argc, char **argv) {
             (unsigned long long)fs[i].dup_drop);
     struct tpacket_stats stats; socklen_t stats_len=sizeof(stats); memset(&stats,0,sizeof(stats));
     if(getsockopt(fd,SOL_PACKET,PACKET_STATISTICS,&stats,&stats_len)==0) { kernel_tp_packets=stats.tp_packets; packet_socket_drops=stats.tp_drops; }
-    fprintf(stderr,"STOP rx_packets_in=%llu rx_outgoing_ignored=%llu rx_batches=%llu max_rx_batch=%llu packet_socket_tp_packets=%llu packet_socket_drops=%llu tx_errors=%llu drops_oversize=%llu drops_fragment=%llu drops_unmatched=%llu drops_flow_full=%llu drops_port_exhausted=%llu flow_evictions=%llu other=%llu\n",
-        (unsigned long long)rx_packets_in,(unsigned long long)rx_outgoing_ignored,(unsigned long long)rx_batches,(unsigned long long)max_rx_batch,(unsigned long long)kernel_tp_packets,(unsigned long long)packet_socket_drops,(unsigned long long)tx_errors,(unsigned long long)drop_oversize,(unsigned long long)drop_fragment,(unsigned long long)drop_unmatched,(unsigned long long)drops_flow_full,(unsigned long long)drops_port_exhausted,(unsigned long long)flow_evictions,(unsigned long long)rx_other);
+    fprintf(stderr,"STOP rx_frames_seen=%llu rx_outgoing_ignored=%llu rx_batches=%llu max_rx_batch=%llu packet_socket_tp_packets=%llu packet_socket_drops=%llu tx_errors=%llu drops_oversize=%llu drops_fragment=%llu drops_unmatched=%llu drops_flow_full=%llu drops_port_exhausted=%llu other=%llu\n",
+        (unsigned long long)rx_frames_seen,(unsigned long long)rx_outgoing_ignored,(unsigned long long)rx_batches,(unsigned long long)max_rx_batch,(unsigned long long)kernel_tp_packets,(unsigned long long)packet_socket_drops,(unsigned long long)tx_errors,(unsigned long long)drop_oversize,(unsigned long long)drop_fragment,(unsigned long long)drop_unmatched,(unsigned long long)drops_flow_full,(unsigned long long)drops_port_exhausted,(unsigned long long)rx_other);
     close(fd); return 0;
 }
