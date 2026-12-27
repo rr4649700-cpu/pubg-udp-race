@@ -232,6 +232,15 @@ static int create_flow(flow *f, const udp_view *v, int af, int al, int bf, int b
     f->server_ip=v->dst_ip; f->server_port=v->dst_port; f->last_seen=now;
     return 0;
 }
+static void log_flow_stats(const char *event,const flow *f) {
+    fprintf(stderr,"%s client_port=%u server_port=%u tx=%llu/%llu rx=%llu/%llu forwarded=%llu dup=%llu race=%llu dish_first=%llu lte_first=%llu gap_avg_ms=%llu gap_max_ms=%llu\\n",
+        event,f->client_port,f->server_port,(unsigned long long)f->tx_a,(unsigned long long)f->tx_b,
+        (unsigned long long)f->rx_a,(unsigned long long)f->rx_b,(unsigned long long)f->tx_client,
+        (unsigned long long)f->dup_drop,(unsigned long long)f->race_matched,
+        (unsigned long long)f->dish_first,(unsigned long long)f->lte_first,
+        (unsigned long long)(f->race_matched?f->race_gap_sum_ms/f->race_matched:0),
+        (unsigned long long)f->race_gap_max_ms);
+}
 static void expire_flows(flow *fs, long long *au, long long *bu, long long now, int idle) {
     for(int i=0;i<MAX_FLOWS;i++) if(fs[i].active && now-fs[i].last_seen>=idle) {
         au[fs[i].a_port]=now+PORT_COOLDOWN_MS; bu[fs[i].b_port]=now+PORT_COOLDOWN_MS;
@@ -409,12 +418,8 @@ int main(int argc, char **argv) {
         }
         if(batch) { rx_batches++; if(batch>max_rx_batch) max_rx_batch=batch; }
     }
-    for(int i=0;i<MAX_FLOWS;i++) if(fs[i].active)
-        fprintf(stderr,"FLOW_END client_port=%u server_port=%u tx=%llu/%llu rx=%llu/%llu forwarded=%llu dup=%llu\n",
-            fs[i].client_port,fs[i].server_port,(unsigned long long)fs[i].tx_a,
-            (unsigned long long)fs[i].tx_b,(unsigned long long)fs[i].rx_a,
-            (unsigned long long)fs[i].rx_b,(unsigned long long)fs[i].tx_client,
-            (unsigned long long)fs[i].dup_drop);
+    for(int i=0;i<MAX_FLOWS;i++) if(fs[i].active) log_flow_stats("FLOW_END",&fs[i]);
+    fprintf(stderr,"RACE_TOTAL matched=%llu dish_first=%llu lte_first=%llu\\n",(unsigned long long)race_total,(unsigned long long)race_dish_first,(unsigned long long)race_lte_first);
     struct tpacket_stats stats; socklen_t stats_len=sizeof(stats); memset(&stats,0,sizeof(stats));
     if(getsockopt(fd,SOL_PACKET,PACKET_STATISTICS,&stats,&stats_len)==0) { kernel_tp_packets=stats.tp_packets; packet_socket_drops=stats.tp_drops; }
     fprintf(stderr,"STOP rx_frames_seen=%llu rx_outgoing_ignored=%llu rx_batches=%llu max_rx_batch=%llu packet_socket_tp_packets=%llu packet_socket_drops=%llu tx_errors=%llu drops_oversize=%llu drops_fragment=%llu drops_unmatched=%llu drops_flow_full=%llu drops_port_exhausted=%llu other=%llu\n",
