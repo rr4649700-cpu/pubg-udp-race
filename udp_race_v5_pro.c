@@ -259,13 +259,16 @@ static int create_flow(flow *f, const udp_view *v, int af, int al, int bf, int b
     return 0;
 }
 static void log_flow_stats(const char *event,const flow *f) {
-    fprintf(stderr,"%s client_port=%u server_port=%u tx=%llu/%llu rx=%llu/%llu forwarded=%llu dup=%llu race=%llu dish_first=%llu lte_first=%llu gap_avg_ms=%llu gap_max_ms=%llu\\n",
+    uint64_t h[DELTA_BUCKETS]; for(unsigned int i=0;i<DELTA_BUCKETS;i++)h[i]=f->delta_hist[i];
+    uint64_t hn=hist_sum64(h);
+    fprintf(stderr,"%s client_port=%u server_port=%u tx=%llu/%llu rx=%llu/%llu forwarded=%llu dup=%llu race=%llu dish_first=%llu lte_first=%llu gap_avg_ms=%llu gap_max_ms=%llu delta_p50=%ums delta_p95=%ums delta_max=%ums delta_n=%u same_path_pass=%llu\\n",
         event,f->client_port,f->server_port,(unsigned long long)f->tx_a,(unsigned long long)f->tx_b,
         (unsigned long long)f->rx_a,(unsigned long long)f->rx_b,(unsigned long long)f->tx_client,
         (unsigned long long)f->dup_drop,(unsigned long long)f->race_matched,
         (unsigned long long)f->dish_first,(unsigned long long)f->lte_first,
         (unsigned long long)(f->race_matched?f->race_gap_sum_ms/f->race_matched:0),
-        (unsigned long long)f->race_gap_max_ms);
+        (unsigned long long)f->race_gap_max_ms,hist_quantile(h,hn,50),hist_quantile(h,hn,95),
+        f->delta_max_ms,f->delta_count,(unsigned long long)f->same_path_pass);
 }
 static void expire_flows(flow *fs, long long *au, long long *bu, long long now, int idle) {
     for(int i=0;i<MAX_FLOWS;i++) if(fs[i].active && now-fs[i].last_seen>=idle) {
