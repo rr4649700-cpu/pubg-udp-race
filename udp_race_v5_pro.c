@@ -362,12 +362,12 @@ static int selftest(void) {
 int main(int argc, char **argv) {
     if(argc==2 && !strcmp(argv[1],"--selftest")) return selftest();
     if(argc==3 && !strcmp(argv[1],"--probe")) return probe_interface(argv[2]);
-    if(argc!=8 && argc!=9 && argc!=10) {
-        fprintf(stderr,"Usage: %s IFACE CONTAINER_IP IPAD_IP A_FIRST A_LAST B_FIRST B_LAST [IDLE_MS] [DEDUP_MS]\n",argv[0]); return 2;
+    if(argc<8 || argc>11) {
+        fprintf(stderr,"Usage: %s IFACE CONTAINER_IP IPAD_IP A_FIRST A_LAST B_FIRST B_LAST [IDLE_MS [DEDUP_MS [MAX_RX_BATCH]]]\n",argv[0]); return 2;
     }
     int af,al,bf,bl,idle=DEFAULT_IDLE_MS;
     if(parse_port(argv[4],&af)||parse_port(argv[5],&al)||parse_port(argv[6],&bf)||
-       parse_port(argv[7],&bl)||(argc>=9&&parse_idle(argv[8],&idle))||(argc==10&&parse_dedup(argv[9],&dedup_window_ms))||
+       parse_port(argv[7],&bl)||(argc>=9&&parse_idle(argv[8],&idle))||(argc>=10&&parse_dedup(argv[9],&dedup_window_ms))||(argc==11&&parse_batch(argv[10],&max_rx_batch_cfg))||
        af>al||bf>bl||(af<=bl&&bf<=al)||al-af+1<MAX_FLOWS||bl-bf+1<MAX_FLOWS) {
         fprintf(stderr,"Invalid ranges: disjoint pools, each at least %d ports; idle 1000..3600000ms\n",MAX_FLOWS); return 2;
     }
@@ -391,7 +391,7 @@ int main(int argc, char **argv) {
     flow fs[MAX_FLOWS]; memset(fs,0,sizeof(fs));
     long long au[65536]={0},bu[65536]={0}; int na=af,nb=bf;
     signal(SIGINT,on_signal); signal(SIGTERM,on_signal);
-    fprintf(stderr,"UDP Race V5 PRO RAW iface=%s ifindex=%d mtu=%zu flows=%d idle=%d dedup_ms=%d rcvbuf=%d ",argv[1],ifindex,mtu,MAX_FLOWS,idle,dedup_window_ms,actual_rcvbuf);
+    fprintf(stderr,"UDP Race V5 PRO RAW iface=%s ifindex=%d mtu=%zu flows=%d idle=%d dedup_ms=%u rcvbuf=%d ",argv[1],ifindex,mtu,MAX_FLOWS,idle,dedup_window_ms,actual_rcvbuf);
     log_mac("container-mac",own_mac); fprintf(stderr,"container=%s iPad=%s Dish=%d-%d LTE=%d-%d\n",argv[2],argv[3],af,al,bf,bl);
     unsigned char frame[FRAME_CAP];
     while(!stopping) {
@@ -400,7 +400,7 @@ int main(int argc, char **argv) {
         if(pr<0) { if(errno==EINTR) continue; perror("poll"); break; }
         if(!pr || !(pfd.revents&POLLIN)) continue;
         unsigned int batch=0;
-        while(batch<MAX_RX_BATCH && !stopping) {
+        while(batch<max_rx_batch_cfg && !stopping) {
         struct sockaddr_ll from; socklen_t fl=sizeof(from);
         ssize_t n=recvfrom(fd,frame,sizeof(frame),MSG_DONTWAIT,(struct sockaddr *)&from,&fl);
         if(n<0) { if(errno==EAGAIN||errno==EWOULDBLOCK) break; if(errno==EINTR) continue; perror("recvfrom"); stopping=1; break; }
@@ -453,6 +453,12 @@ int main(int argc, char **argv) {
         if(batch) { rx_batches++; if(batch>max_rx_batch) max_rx_batch=batch; }
     }
     for(int i=0;i<MAX_FLOWS;i++) if(fs[i].active) log_flow_stats("FLOW_END",&fs[i]);
+    fprintf(stderr,"AGGREGATES expired_flows=%llu tx=%llu/%llu rx=%llu/%llu forwarded=%llu dup=%llu a_first=%llu b_first=%llu same_path_pass=%llu agg_delta_p50=%ums agg_delta_p95=%ums\n",
+        (unsigned long long)g_expired_flows,(unsigned long long)g_exp_tx_a,(unsigned long long)g_exp_tx_b,
+        (unsigned long long)g_exp_rx_a,(unsigned long long)g_exp_rx_b,(unsigned long long)g_exp_forwarded,
+        (unsigned long long)g_exp_dup,(unsigned long long)g_exp_a_first,(unsigned long long)g_exp_b_first,
+        (unsigned long long)g_exp_same_path_pass,hist_quantile(g_exp_delta_hist,hist_sum64(g_exp_delta_hist),50),
+        hist_quantile(g_exp_delta_hist,hist_sum64(g_exp_delta_hist),95));
     fprintf(stderr,"RACE_TOTAL matched=%llu dish_first=%llu lte_first=%llu\\n",(unsigned long long)race_total,(unsigned long long)race_dish_first,(unsigned long long)race_lte_first);
     struct tpacket_stats stats; socklen_t stats_len=sizeof(stats); memset(&stats,0,sizeof(stats));
     if(getsockopt(fd,SOL_PACKET,PACKET_STATISTICS,&stats,&stats_len)==0) { kernel_tp_packets=stats.tp_packets; packet_socket_drops=stats.tp_drops; }
