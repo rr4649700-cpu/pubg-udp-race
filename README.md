@@ -31,11 +31,11 @@ Default runtime profile used in production: idle expiry 90000 ms, dedup window 1
 
 ## 3. Telemetry discovery: different content across paths
 
-In the reported smooth match, `RACE_TOTAL matched=228` against approximately one million transmitted packets (about 0.023%). The server may see distinct public source identities after NAT and maintain distinct per-source transport/game state. Consequently, replies over Dish and LTE can contain different payloads rather than byte-identical copies.
+In the reported smooth match, `RACE_TOTAL matched=228` against approximately one million transmitted packets (about 0.023%). Important: `observe_race()` uses a 1000 ms observation window, while duplicate suppression uses the configured 10 ms `dedup_window_ms`. Therefore 228 is the count of identical cross-path payload matches within up to one second; it is **not** the count of packets actually suppressed by the 10 ms deduplication rule. The reported `dup=20` is the relevant observed suppression count for that match.
 
-This is a telemetry-supported interpretation, not direct evidence from PUBG server internals. The 0.023% figure measures cross-path content matches detected by the engine; it is not a measure of all useful packets delivered by either path.
+The server may see distinct public source IPs and source ports after NAT and maintain distinct per-source transport/game state. Consequently, replies over Dish and LTE can contain different payloads rather than byte-identical copies. This is a telemetry-supported interpretation, not direct evidence from PUBG server internals. Neither `RACE_TOTAL` nor `dup` measures all useful packets delivered by either path.
 
-Therefore, in direct/no-VPS mode, the engine behaves predominantly as a dual-delivery engine. PUBG/KCP is responsible for handling the resulting stream semantics. The first-arrival duplicate suppression remains useful only when the same payload is observed across paths inside the configured window.
+Therefore, in direct/no-VPS mode, the engine behaves predominantly as a dual-delivery engine. The client-side transport/game stack receives both paths' replies; these counters alone do not prove how PUBG/KCP reconciles every distinct payload. First-arrival duplicate suppression applies only when the same payload is observed across paths inside the configured 10 ms window.
 
 ## 4. V6.0 changes
 
