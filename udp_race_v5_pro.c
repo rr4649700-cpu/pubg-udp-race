@@ -395,6 +395,7 @@ int main(int argc, char **argv) {
     log_mac("container-mac",own_mac); fprintf(stderr,"container=%s iPad=%s Dish=%d-%d LTE=%d-%d\n",argv[2],argv[3],af,al,bf,bl);
     unsigned char frame[FRAME_CAP];
     while(!stopping) {
+        uint64_t iter_start_ns=now_ns();
         struct pollfd pfd={fd,POLLIN,0}; int pr=poll(&pfd,1,POLL_MS);
         long long poll_now=now_ms(); expire_flows(fs,au,bu,poll_now,idle);
         if(pr<0) { if(errno==EINTR) continue; perror("poll"); break; }
@@ -405,6 +406,7 @@ int main(int argc, char **argv) {
         ssize_t n=recvfrom(fd,frame,sizeof(frame),MSG_DONTWAIT,(struct sockaddr *)&from,&fl);
         if(n<0) { if(errno==EAGAIN||errno==EWOULDBLOCK) break; if(errno==EINTR) continue; perror("recvfrom"); stopping=1; break; }
         batch++; rx_frames_seen++;
+        uint64_t packet_t0_ns=now_ns();
         long long now=now_ms();
         if(from.sll_pkttype==PACKET_OUTGOING) { rx_outgoing_ignored++; continue; }
         if((size_t)n<ETH_HLEN) continue;
@@ -431,7 +433,7 @@ int main(int argc, char **argv) {
                                   (uint16_t)f->b_port,f->server_port,v.payload,v.payload_len,mtu);
             if(!sb) f->tx_b++; else tx_errors++;
             if(sa<0&&sb<0) fprintf(stderr,"DROP both-path-send-failed client_port=%u\n",f->client_port);
-            else if(sa<0||sb<0) fprintf(stderr,"PATH_DEGRADED client_port=%u A=%d B=%d\n",f->client_port,sa,sb);
+            else { if(sa<0||sb<0) fprintf(stderr,"PATH_DEGRADED client_port=%u A=%d B=%d\n",f->client_port,sa,sb); record_proc_sample(packet_t0_ns); }
             continue;
         }
         if(v.dst_ip==container_ip && ((v.dst_port>=af&&v.dst_port<=al)||(v.dst_port>=bf&&v.dst_port<=bl))) {
@@ -444,13 +446,17 @@ int main(int argc, char **argv) {
             if(duplicate_reply(f,v.payload,v.payload_len,now,path)) { f->dup_drop++; continue; }
             int sent=send_udp_frame(fd,ifindex,own_mac,router_mac,v.src_ip,f->client_ip,
                                     v.src_port,f->client_port,v.payload,v.payload_len,mtu);
-            if(!sent) { f->tx_client++; }
+            if(!sent) { f->tx_client++; record_proc_sample(packet_t0_ns); }
             else { tx_errors++; fprintf(stderr,"DROP reply-forward-failed client_port=%u\n",f->client_port); }
             continue;
         }
         rx_other++;
         }
         if(batch) { rx_batches++; if(batch>max_rx_batch) max_rx_batch=batch; }
+        uint64_t iter_end_ns=now_ns();
+        if(iter_end_ns>=iter_start_ns){uint64_t elapsed=iter_end_ns-iter_start_ns;cpu_total_ns+=elapsed;
+            uint64_t wait_est=(pr==0)?(uint64_t)POLL_MS*1000000ull:0;
+            cpu_busy_ns+=elapsed>wait_est?elapsed-wait_est:0;}
     }
     for(int i=0;i<MAX_FLOWS;i++) if(fs[i].active) log_flow_stats("FLOW_END",&fs[i]);
     fprintf(stderr,"AGGREGATES expired_flows=%llu tx=%llu/%llu rx=%llu/%llu forwarded=%llu dup=%llu a_first=%llu b_first=%llu same_path_pass=%llu agg_delta_p50=%ums agg_delta_p95=%ums\n",
@@ -460,6 +466,18 @@ int main(int argc, char **argv) {
         (unsigned long long)g_exp_same_path_pass,hist_quantile(g_exp_delta_hist,hist_sum64(g_exp_delta_hist),50),
         hist_quantile(g_exp_delta_hist,hist_sum64(g_exp_delta_hist),95));
     fprintf(stderr,"RACE_TOTAL matched=%llu dish_first=%llu lte_first=%llu\\n",(unsigned long long)race_total,(unsigned long long)race_dish_first,(unsigned long long)race_lte_first);
+    if(proc_ns_count<10) fprintf(stderr,"PROC_US n=%u (too few)\n",proc_ns_count);
+    else {
+        uint64_t vals[PROC_SAMPLE_CAP],sum=0,mn=UINT64_MAX,mx=0;
+        for(uint32_t i=0;i<proc_ns_count;i++){vals[i]=proc_ns_samples[i]/1000ull;sum+=vals[i];if(vals[i]<mn)mn=vals[i];if(vals[i]>mx)mx=vals[i];}
+        for(uint32_t i=0;i<proc_ns_count;i++)for(uint32_t j=i+1;j<proc_ns_count;j++)if(vals[j]<vals[i]){uint64_t t=vals[i];vals[i]=vals[j];vals[j]=t;}
+        uint32_t p95=(uint32_t)(((uint64_t)proc_ns_count*95u+99u)/100u-1u);
+        fprintf(stderr,"PROC_US n=%u min=%llu avg=%llu p95=%llu max=%llu\n",proc_ns_count,(unsigned long long)mn,(unsigned long long)(sum/proc_ns_count),(unsigned long long)vals[p95],(unsigned long long)mx);
+    }
+    fprintf(stderr,"CPU_BUSY_PCT busy_ms=%llu total_ms=%llu pct=%.2f\n",
+        (unsigned long long)(cpu_busy_ns/1000000ull),(unsigned long long)(cpu_total_ns/1000000ull),
+        cpu_total_ns?100.0*(double)cpu_busy_ns/(double)cpu_total_ns:0.0);
+    fprintf(stderr,"max_rx_batch_cfg=%u max_rx_batch_seen=%llu\n",max_rx_batch_cfg,(unsigned long long)max_rx_batch);
     struct tpacket_stats stats; socklen_t stats_len=sizeof(stats); memset(&stats,0,sizeof(stats));
     if(getsockopt(fd,SOL_PACKET,PACKET_STATISTICS,&stats,&stats_len)==0) { kernel_tp_packets=stats.tp_packets; packet_socket_drops=stats.tp_drops; }
     fprintf(stderr,"STOP rx_frames_seen=%llu rx_outgoing_ignored=%llu rx_batches=%llu max_rx_batch=%llu packet_socket_tp_packets=%llu packet_socket_drops=%llu tx_errors=%llu drops_oversize=%llu drops_fragment=%llu drops_unmatched=%llu drops_flow_full=%llu drops_port_exhausted=%llu other=%llu\n",
