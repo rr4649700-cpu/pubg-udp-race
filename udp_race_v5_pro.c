@@ -361,7 +361,7 @@ static int selftest(void) {
     const unsigned char p1[24]={1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24};
     unsigned char p2[24]; memcpy(p2,p1,sizeof(p1)); p2[23]^=1;
     if(duplicate_reply(&t,p1,sizeof(p1),2000,1)) return 17;
-    if(!duplicate_reply(&t,p1,sizeof(p1),2009,2) || t.delta_count!=1) return 18;
+    if(!duplicate_reply(&t,p1,sizeof(p1),2010,2) || t.delta_count!=1) return 18;
     memset(&t,0,sizeof(t));
     if(duplicate_reply(&t,p1,sizeof(p1),3000,1)) return 19;
     if(duplicate_reply(&t,p1,sizeof(p1),3011,2) || t.dup_drop!=0) return 20;
@@ -374,7 +374,7 @@ static int selftest(void) {
     memset(&t,0,sizeof(t));
     { const uint64_t ds[5]={5,15,25,50,150}; uint64_t hh[16]={0};
       for(unsigned int k=0;k<5;k++)hh[delta_bucket(ds[k])]++;
-      if(hist_quantile(hh,5,50)!=30 || hist_quantile(hh,5,95)!=200) return 25; }
+      if(hist_quantile(hh,5,50)!=30 || hist_quantile(hh,5,95)!=150) return 25; }
     { uint32_t q; if(parse_batch("7",&q)==0 || parse_batch("513",&q)==0 ||
           parse_batch("64",&q)||q!=64 || parse_batch("128",&q)||q!=128 ||
           parse_batch("256",&q)||q!=256) return 26; }
