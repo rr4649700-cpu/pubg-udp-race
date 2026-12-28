@@ -53,6 +53,8 @@ typedef struct {
     race_fingerprint race_seen[RACE_SLOTS];
     unsigned int race_next;
     uint64_t race_matched, dish_first, lte_first, race_gap_sum_ms, race_gap_max_ms;
+    uint32_t delta_hist[DELTA_BUCKETS], delta_count, delta_max_ms;
+    uint64_t same_path_pass;
     uint64_t rx_client, tx_a, tx_b, rx_a, rx_b, tx_client, dup_drop;
 } flow;
 typedef struct {
@@ -74,9 +76,21 @@ static uint64_t kernel_tp_packets, packet_socket_drops;
 static int actual_rcvbuf;
 static unsigned int dedup_window_ms = DEFAULT_DEDUP_MS;
 static uint64_t race_total, race_dish_first, race_lte_first;
+static uint64_t g_expired_flows, g_exp_tx_a, g_exp_tx_b, g_exp_rx_a, g_exp_rx_b;
+static uint64_t g_exp_forwarded, g_exp_dup, g_exp_a_first, g_exp_b_first, g_exp_same_path_pass;
+static uint64_t g_exp_delta_hist[DELTA_BUCKETS];
+static uint64_t proc_ns_samples[PROC_SAMPLE_CAP];
+static uint32_t proc_ns_count, proc_sample_counter;
+static uint64_t cpu_busy_ns, cpu_total_ns;
 
 static void on_signal(int sig) { (void)sig; stopping = 1; }
 
+static uint64_t now_ns(void) { struct timespec ts; if(clock_gettime(CLOCK_MONOTONIC,&ts))return 0; return (uint64_t)ts.tv_sec*1000000000ull+(uint64_t)ts.tv_nsec; }
+static void record_proc_sample(uint64_t t0) { uint64_t t1=now_ns(); if((proc_sample_counter++&(PROC_SAMPLE_EVERY-1u))==0u&&proc_ns_count<PROC_SAMPLE_CAP)proc_ns_samples[proc_ns_count++]=t1>=t0?t1-t0:0; }
+static int parse_batch(const char *s,uint32_t *v){char *e=NULL;errno=0;long n=strtol(s,&e,10);if(errno||e==s||*e||n<8||n>512)return -1;*v=(uint32_t)n;return 0;}
+static unsigned int delta_bucket(uint64_t ms){static const uint32_t u[15]={5,10,20,30,40,60,80,100,150,200,300,500,750,1000,2000};for(unsigned int i=0;i<15;i++)if(ms<=u[i])return i;return 15;}
+static uint64_t hist_sum64(const uint64_t *h){uint64_t n=0;for(unsigned int i=0;i<16;i++)n+=h[i];return n;}
+static uint32_t hist_quantile(const uint64_t *h,uint64_t n,unsigned int pct){static const uint32_t u[16]={5,10,20,30,40,60,80,100,150,200,300,500,750,1000,2000,2001};if(!n)return 0;uint64_t t=(n*pct+99u)/100u,a=0;for(unsigned int i=0;i<16;i++){a+=h[i];if(a>=t)return u[i];}return 2001;}
 static long long now_ms(void) {
     struct timespec ts;
     if (clock_gettime(CLOCK_MONOTONIC, &ts)) return 0;
