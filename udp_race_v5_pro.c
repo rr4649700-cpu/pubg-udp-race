@@ -209,14 +209,14 @@ static int duplicate_reply(flow *f, const unsigned char *p, size_t n, long long 
     uint32_t h = packet_hash(p, n);
     for (int i = 0; i < DEDUP_SLOTS; i++) {
         fingerprint *x = &f->seen[i];
-        if (x->at && now >= x->at && now - x->at <= dedup_window_ms && x->hash == h && x->len == n && !memcmp(x->prefix, p, n < sizeof(x->prefix) ? n : sizeof(x->prefix))) {
-            if (x->path != path) {
-                uint64_t d=(uint64_t)(now-x->at); unsigned int b=delta_bucket(d);
-                f->delta_hist[b]++; f->delta_count++;
+        if (x->at && now >= x->at && x->hash == h && x->len == n && !memcmp(x->prefix, p, n < sizeof(x->prefix) ? n : sizeof(x->prefix))) {
+            uint64_t d=(uint64_t)(now-x->at);
+            if (x->path != path && d <= dedup_window_ms) {
+                unsigned int b=delta_bucket(d); f->delta_hist[b]++; f->delta_count++;
                 if(d>f->delta_max_ms) f->delta_max_ms=d>UINT32_MAX?UINT32_MAX:(uint32_t)d;
                 return 1;
             }
-            f->same_path_pass++;
+            if (x->path == path && d <= RACE_WINDOW_MS) f->same_path_pass++;
         }
     }
     fingerprint *x = &f->seen[f->seen_next++ % DEDUP_SLOTS];
@@ -356,7 +356,35 @@ static int selftest(void) {
     if(duplicate_reply(&f1,response,sizeof(response),1000,1)) return 10;
     if(!duplicate_reply(&f1,response,sizeof(response),1005,2)) return 11;
     if(duplicate_reply(&f1,response,sizeof(response),1020,2)) return 12;
-    printf("PASS raw Ethernet IPv4/UDP encode-parse-checksum selftest\n");
+    /* V2.1: boundary, same-path pass, full-payload hash, histogram, argv, expiry aggregates. */
+    flow t; memset(&t,0,sizeof(t));
+    const unsigned char p1[24]={1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24};
+    unsigned char p2[24]; memcpy(p2,p1,sizeof(p1)); p2[23]^=1;
+    if(duplicate_reply(&t,p1,sizeof(p1),2000,1)) return 17;
+    if(!duplicate_reply(&t,p1,sizeof(p1),2009,2) || t.delta_count!=1) return 18;
+    memset(&t,0,sizeof(t));
+    if(duplicate_reply(&t,p1,sizeof(p1),3000,1)) return 19;
+    if(duplicate_reply(&t,p1,sizeof(p1),3011,2) || t.dup_drop!=0) return 20;
+    memset(&t,0,sizeof(t));
+    if(duplicate_reply(&t,p1,sizeof(p1),4000,1)) return 21;
+    if(duplicate_reply(&t,p1,sizeof(p1),4050,1) || t.same_path_pass!=1) return 22;
+    memset(&t,0,sizeof(t));
+    if(duplicate_reply(&t,p1,sizeof(p1),5000,1)) return 23;
+    if(duplicate_reply(&t,p2,sizeof(p2),5001,2)) return 24;
+    memset(&t,0,sizeof(t));
+    { const uint64_t ds[5]={5,15,25,50,150}; uint64_t hh[16]={0};
+      for(unsigned int k=0;k<5;k++)hh[delta_bucket(ds[k])]++;
+      if(hist_quantile(hh,5,50)!=30 || hist_quantile(hh,5,95)!=200) return 25; }
+    { uint32_t q; if(parse_batch("7",&q)==0 || parse_batch("513",&q)==0 ||
+          parse_batch("64",&q)||q!=64 || parse_batch("128",&q)||q!=128 ||
+          parse_batch("256",&q)||q!=256) return 26; }
+    { flow tmp[3]; memset(tmp,0,sizeof(tmp)); long long u[65536]={0},w[65536]={0};
+      for(int k=0;k<3;k++){tmp[k].active=1;tmp[k].a_port=40001+k;tmp[k].b_port=40129+k;tmp[k].last_seen=1;
+        tmp[k].tx_a=10+k;tmp[k].tx_b=20+k;tmp[k].rx_a=3+k;tmp[k].rx_b=4+k;tmp[k].tx_client=5+k;
+        tmp[k].dup_drop=2;tmp[k].dish_first=1;tmp[k].lte_first=2;tmp[k].same_path_pass=3;}
+      uint64_t prior=g_expired_flows;expire_flows(tmp,u,w,50000,1000);
+      if(g_expired_flows!=prior+3 || g_exp_tx_a<33 || g_exp_tx_b<63 || g_exp_forwarded<18) return 27; }
+    printf("PASS V5 PRO V2.1: parser/checksum + dedup + same-path + hash + histogram + batch + aggregates\n");
     return 0;
 }
 int main(int argc, char **argv) {
