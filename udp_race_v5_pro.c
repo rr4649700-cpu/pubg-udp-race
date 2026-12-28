@@ -261,7 +261,7 @@ static int create_flow(flow *f, const udp_view *v, int af, int al, int bf, int b
 static void log_flow_stats(const char *event,const flow *f) {
     uint64_t h[DELTA_BUCKETS]; for(unsigned int i=0;i<DELTA_BUCKETS;i++)h[i]=f->delta_hist[i];
     uint64_t hn=hist_sum64(h);
-    fprintf(stderr,"%s client_port=%u server_port=%u tx=%llu/%llu rx=%llu/%llu forwarded=%llu dup=%llu race=%llu dish_first=%llu lte_first=%llu gap_avg_ms=%llu gap_max_ms=%llu delta_p50=%ums delta_p95=%ums delta_max=%ums delta_n=%u same_path_pass=%llu\\n",
+    fprintf(stderr,"%s client_port=%u server_port=%u tx=%llu/%llu rx=%llu/%llu forwarded=%llu dup=%llu race=%llu dish_first=%llu lte_first=%llu gap_avg_ms=%llu gap_max_ms=%llu delta_p50=%ums delta_p95=%ums delta_max=%ums delta_n=%u same_path_pass=%llu\n",
         event,f->client_port,f->server_port,(unsigned long long)f->tx_a,(unsigned long long)f->tx_b,
         (unsigned long long)f->rx_a,(unsigned long long)f->rx_b,(unsigned long long)f->tx_client,
         (unsigned long long)f->dup_drop,(unsigned long long)f->race_matched,
@@ -501,7 +501,7 @@ int main(int argc, char **argv) {
         (unsigned long long)g_exp_dup,(unsigned long long)g_exp_a_first,(unsigned long long)g_exp_b_first,
         (unsigned long long)g_exp_same_path_pass,hist_quantile(g_exp_delta_hist,hist_sum64(g_exp_delta_hist),50),
         hist_quantile(g_exp_delta_hist,hist_sum64(g_exp_delta_hist),95));
-    fprintf(stderr,"RACE_TOTAL matched=%llu dish_first=%llu lte_first=%llu\\n",(unsigned long long)race_total,(unsigned long long)race_dish_first,(unsigned long long)race_lte_first);
+    fprintf(stderr,"RACE_TOTAL matched=%llu dish_first=%llu lte_first=%llu\n",(unsigned long long)race_total,(unsigned long long)race_dish_first,(unsigned long long)race_lte_first);
     if(proc_ns_count<10) fprintf(stderr,"PROC_US n=%u (too few)\n",proc_ns_count);
     else {
         uint64_t vals[PROC_SAMPLE_CAP],sum=0,mn=UINT64_MAX,mx=0;
