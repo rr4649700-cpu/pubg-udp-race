@@ -428,7 +428,9 @@ int main(int argc, char **argv) {
         long long poll_now=now_ms(); expire_flows(fs,au,bu,poll_now,idle);
         if(pr<0) {
             uint64_t end_ns=now_ns(); if(end_ns>=iter_start_ns)cpu_total_ns+=end_ns-iter_start_ns;
-            if(errno==EINTR) continue; perror("poll"); break;
+            if(errno==EINTR) { continue; }
+            perror("poll");
+            break;
         }
         if(!pr || !(pfd.revents&POLLIN)) {
             uint64_t end_ns=now_ns(); if(end_ns>=iter_start_ns)cpu_total_ns+=end_ns-iter_start_ns;
