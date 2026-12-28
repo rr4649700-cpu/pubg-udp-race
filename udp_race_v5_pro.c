@@ -209,7 +209,15 @@ static int duplicate_reply(flow *f, const unsigned char *p, size_t n, long long 
     uint32_t h = packet_hash(p, n);
     for (int i = 0; i < DEDUP_SLOTS; i++) {
         fingerprint *x = &f->seen[i];
-        if (x->at && x->path != path && now >= x->at && now - x->at <= dedup_window_ms && x->hash == h && x->len == n && !memcmp(x->prefix, p, n < sizeof(x->prefix) ? n : sizeof(x->prefix))) return 1;
+        if (x->at && now >= x->at && now - x->at <= dedup_window_ms && x->hash == h && x->len == n && !memcmp(x->prefix, p, n < sizeof(x->prefix) ? n : sizeof(x->prefix))) {
+            if (x->path != path) {
+                uint64_t d=(uint64_t)(now-x->at); unsigned int b=delta_bucket(d);
+                f->delta_hist[b]++; f->delta_count++;
+                if(d>f->delta_max_ms) f->delta_max_ms=d>UINT32_MAX?UINT32_MAX:(uint32_t)d;
+                return 1;
+            }
+            f->same_path_pass++;
+        }
     }
     fingerprint *x = &f->seen[f->seen_next++ % DEDUP_SLOTS];
     x->hash = h; x->len = (uint16_t)n; x->at = now; x->path = path; memset(x->prefix, 0, sizeof(x->prefix)); memcpy(x->prefix, p, n < sizeof(x->prefix) ? n : sizeof(x->prefix));
@@ -262,7 +270,12 @@ static void log_flow_stats(const char *event,const flow *f) {
 static void expire_flows(flow *fs, long long *au, long long *bu, long long now, int idle) {
     for(int i=0;i<MAX_FLOWS;i++) if(fs[i].active && now-fs[i].last_seen>=idle) {
         au[fs[i].a_port]=now+PORT_COOLDOWN_MS; bu[fs[i].b_port]=now+PORT_COOLDOWN_MS;
-        fprintf(stderr,"FLOW_EXPIRE client_port=%u server_port=%u\n",fs[i].client_port,fs[i].server_port);
+        log_flow_stats("FLOW_EXPIRE",&fs[i]);
+        g_expired_flows++; g_exp_tx_a+=fs[i].tx_a; g_exp_tx_b+=fs[i].tx_b;
+        g_exp_rx_a+=fs[i].rx_a; g_exp_rx_b+=fs[i].rx_b; g_exp_forwarded+=fs[i].tx_client;
+        g_exp_dup+=fs[i].dup_drop; g_exp_a_first+=fs[i].dish_first; g_exp_b_first+=fs[i].lte_first;
+        g_exp_same_path_pass+=fs[i].same_path_pass;
+        for(unsigned int k=0;k<DELTA_BUCKETS;k++)g_exp_delta_hist[k]+=fs[i].delta_hist[k];
         memset(&fs[i],0,sizeof(fs[i]));
     }
 }
