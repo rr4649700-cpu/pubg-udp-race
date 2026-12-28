@@ -426,8 +426,14 @@ int main(int argc, char **argv) {
         uint64_t iter_start_ns=now_ns();
         struct pollfd pfd={fd,POLLIN,0}; int pr=poll(&pfd,1,POLL_MS);
         long long poll_now=now_ms(); expire_flows(fs,au,bu,poll_now,idle);
-        if(pr<0) { if(errno==EINTR) continue; perror("poll"); break; }
-        if(!pr || !(pfd.revents&POLLIN)) continue;
+        if(pr<0) {
+            uint64_t end_ns=now_ns(); if(end_ns>=iter_start_ns)cpu_total_ns+=end_ns-iter_start_ns;
+            if(errno==EINTR) continue; perror("poll"); break;
+        }
+        if(!pr || !(pfd.revents&POLLIN)) {
+            uint64_t end_ns=now_ns(); if(end_ns>=iter_start_ns)cpu_total_ns+=end_ns-iter_start_ns;
+            continue;
+        }
         unsigned int batch=0;
         while(batch<max_rx_batch_cfg && !stopping) {
         struct sockaddr_ll from; socklen_t fl=sizeof(from);
