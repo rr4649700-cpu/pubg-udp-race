@@ -109,3 +109,6 @@ This scheduler entry only starts the container. It does not inject a command int
 - Do not increase deduplication beyond 10 ms based on the supplied production observations.
 - Do not increase flow slots or receive batch without new evidence.
 - No payload similarity matching, DSCP/QoS, PCC, path locking, or same-path deduplication is introduced.
+
+
+V6.0 release branch: `feature/udp-race-v6.0-final`.
