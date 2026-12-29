@@ -1,0 +1,28 @@
+name: K-BETA ARM32 build
+on:
+  push:
+    branches: [feature/k-beta]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ARM32 toolchain
+        run: sudo apt-get update && sudo apt-get install -y gcc-arm-linux-gnueabi libc6-dev-armel-cross
+      - name: Strict host build and selftest
+        run: |
+          gcc -std=c11 -O2 -Wall -Wextra -Werror -o k-beta-host k_beta.c
+          ./k-beta-host --selftest
+      - name: ARM32 static build
+        run: |
+          arm-linux-gnueabi-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -o k-beta-arm32 k_beta.c
+          file k-beta-arm32
+          arm-linux-gnueabi-readelf -h k-beta-arm32 | grep -E 'Class:|Machine:'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: k-beta-arm32
+          path: k-beta-arm32
+          retention-days: 30
