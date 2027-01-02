@@ -1,0 +1,32 @@
+name: V6.0 DIAG ARM32 build
+on:
+  push:
+    branches: [feature/v6.0-diag]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ARM32 toolchain
+        run: sudo apt-get update && sudo apt-get install -y gcc-arm-linux-gnueabi libc6-dev-armel-cross
+      - name: Strict host build, sanitizer and selftests
+        run: |
+          gcc -std=c11 -O2 -Wall -Wextra -Werror -o udp-race-v6.0-diag-host udp_race_v6_diag.c
+          gcc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -o udp-race-v6.0-diag-asan udp_race_v6_diag.c
+          ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 ./udp-race-v6.0-diag-asan --selftest
+          ./udp-race-v6.0-diag-host --selftest
+      - name: ARM32 static build
+        run: |
+          arm-linux-gnueabi-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -o udp-race-v6.0-diag-arm32 udp_race_v6_diag.c
+          file udp-race-v6.0-diag-arm32
+          arm-linux-gnueabi-readelf -h udp-race-v6.0-diag-arm32 | grep -E 'Class:|Machine:'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: udp-race-v6.0-diag-arm32
+          path: udp-race-v6.0-diag-arm32
+          retention-days: 30

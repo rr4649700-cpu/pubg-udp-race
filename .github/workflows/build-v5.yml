@@ -1,0 +1,32 @@
+name: UDP Race V5 raw transparent ARM32 and self-test
+on:
+  push:
+    branches: [feature/udp-race-v5-raw-transparent]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ARM32 compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi
+      - name: Host strict build
+        run: gcc -O2 -Wall -Wextra -Werror -std=c11 udp_race_v5_raw.c -o udp-race-v5-host
+      - name: Raw packet encode/decode and checksum self-test
+        run: ./udp-race-v5-host --selftest
+      - name: ARM32 static build
+        run: |
+          arm-linux-gnueabi-gcc -O2 -Wall -Wextra -Werror -std=c11 -march=armv5te -marm -mfloat-abi=soft -msoft-float -fno-tree-vectorize -static udp_race_v5_raw.c -o udp-race-v5-arm32
+          file udp-race-v5-arm32
+          arm-linux-gnueabi-readelf -h udp-race-v5-arm32
+      - name: Upload ARM32 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: udp-race-v5-raw-arm32
+          path: udp-race-v5-arm32
+          if-no-files-found: error
+          retention-days: 14
