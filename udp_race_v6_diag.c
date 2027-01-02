@@ -30,7 +30,7 @@
 #define DELTA_BUCKETS 16
 #define PROC_SAMPLE_EVERY 4
 #define PROC_SAMPLE_CAP 64
-#define DIAG_SLOTS 8
+#define DIAG_SLOTS 2
 #define DIAG_PAYLOAD_MAX 1500
 #define DIAG_WINDOW_NS 1000000000ull
 static uint32_t max_rx_batch_cfg = DEFAULT_MAX_RX_BATCH;
