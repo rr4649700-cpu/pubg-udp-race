@@ -419,7 +419,17 @@ static int selftest(void) {
         tmp[k].dup_drop=2;tmp[k].dish_first=1;tmp[k].lte_first=2;tmp[k].same_path_pass=3;}
       uint64_t prior=g_expired_flows;expire_flows(tmp,u,w,50000,1000);
       if(g_expired_flows!=prior+3 || g_exp_tx_a<33 || g_exp_tx_b<63 || g_exp_forwarded<18) return 27; }
-    printf("PASS V5 PRO V2.1: parser/checksum + dedup + same-path + hash + histogram + batch + aggregates\n");
+    { static flow dt; memset(&dt,0,sizeof(dt));
+      const unsigned char da[]={0x10,0x20,0x30,0x40};
+      const unsigned char db[]={0x10,0x20,0x30,0x40};
+      const unsigned char dc[]={0x10,0x20,0x30,0x41};
+      diagnose_payload(&dt,da,sizeof(da),1000000ull,1);
+      diagnose_payload(&dt,db,sizeof(db),1500000ull,2);
+      diagnose_payload(&dt,dc,sizeof(dc),1600000ull,1);
+      if(dt.diag_candidates!=2 || dt.diag_exact!=1 || dt.diag_different!=1 ||
+         dt.diag_length_different!=0 || dt.diag_diff_bytes!=1) return 28;
+    }
+    printf("PASS V6.0 DIAG: parser/checksum + dedup + same-path + hash + histogram + batch + aggregates + byte-level diagnostics\n");
     return 0;
 }
 int main(int argc, char **argv) {
