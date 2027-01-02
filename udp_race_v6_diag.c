@@ -95,6 +95,7 @@ static uint64_t g_exp_delta_hist[DELTA_BUCKETS];
 static uint64_t proc_ns_samples[PROC_SAMPLE_CAP];
 static uint32_t proc_ns_count, proc_sample_counter;
 static uint64_t cpu_busy_ns, cpu_total_ns;
+static uint64_t g_diag_candidates,g_diag_exact,g_diag_different,g_diag_length_different,g_diag_diff_bytes,g_diag_gap_sum_us,g_diag_gap_max_us;
 
 static void on_signal(int sig) { (void)sig; stopping = 1; }
 
@@ -313,6 +314,10 @@ static void expire_flows(flow *fs, long long *au, long long *bu, long long now, 
         g_exp_rx_a+=fs[i].rx_a; g_exp_rx_b+=fs[i].rx_b; g_exp_forwarded+=fs[i].tx_client;
         g_exp_dup+=fs[i].dup_drop; g_exp_a_first+=fs[i].dish_first; g_exp_b_first+=fs[i].lte_first;
         g_exp_same_path_pass+=fs[i].same_path_pass;
+        g_diag_candidates+=fs[i].diag_candidates; g_diag_exact+=fs[i].diag_exact;
+        g_diag_different+=fs[i].diag_different; g_diag_length_different+=fs[i].diag_length_different;
+        g_diag_diff_bytes+=fs[i].diag_diff_bytes; g_diag_gap_sum_us+=fs[i].diag_gap_sum_us;
+        if(fs[i].diag_gap_max_us>g_diag_gap_max_us)g_diag_gap_max_us=fs[i].diag_gap_max_us;
         for(unsigned int k=0;k<DELTA_BUCKETS;k++)g_exp_delta_hist[k]+=fs[i].delta_hist[k];
         memset(&fs[i],0,sizeof(fs[i]));
     }
@@ -374,7 +379,7 @@ static int selftest(void) {
     struct iphdr *vip=(struct iphdr *)(vlan+18); vip->frag_off=htons(IP_MF);
     if(parse_udp_frame(vlan,n+4,&v)!=-2) return 15;
     static long long au[65536],bu[65536];
-    flow f1,f2; memset(&f1,0,sizeof(f1)); memset(&f2,0,sizeof(f2));
+    static flow f1,f2; memset(&f1,0,sizeof(f1)); memset(&f2,0,sizeof(f2));
     udp_view v1; memset(&v1,0,sizeof(v1));
     inet_pton(AF_INET,"172.16.0.254",&v1.src_ip); inet_pton(AF_INET,"203.0.113.9",&v1.dst_ip);
     v1.src_port=50000; v1.dst_port=27015;
@@ -392,7 +397,7 @@ static int selftest(void) {
     if(!duplicate_reply(&f1,response,sizeof(response),1005,2)) return 11;
     if(duplicate_reply(&f1,response,sizeof(response),1020,2)) return 12;
     /* V2.1: boundary, same-path pass, full-payload hash, histogram, argv, expiry aggregates. */
-    flow t; memset(&t,0,sizeof(t));
+    static flow t; memset(&t,0,sizeof(t));
     const unsigned char p1[24]={1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24};
     unsigned char p2[24]; memcpy(p2,p1,sizeof(p1)); p2[23]^=1;
     if(duplicate_reply(&t,p1,sizeof(p1),2000,1)) return 17;
