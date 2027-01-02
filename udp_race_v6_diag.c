@@ -413,7 +413,7 @@ static int selftest(void) {
     { uint32_t q; if(parse_batch("7",&q)==0 || parse_batch("513",&q)==0 ||
           parse_batch("64",&q)||q!=64 || parse_batch("128",&q)||q!=128 ||
           parse_batch("256",&q)||q!=256) return 26; }
-    { flow tmp[3]; memset(tmp,0,sizeof(tmp)); long long u[65536]={0},w[65536]={0};
+    { static flow tmp[MAX_FLOWS]; memset(tmp,0,sizeof(tmp)); static long long u[65536],w[65536]; memset(u,0,sizeof(u)); memset(w,0,sizeof(w));
       for(int k=0;k<3;k++){tmp[k].active=1;tmp[k].a_port=40001+k;tmp[k].b_port=40129+k;tmp[k].last_seen=1;
         tmp[k].tx_a=10+k;tmp[k].tx_b=20+k;tmp[k].rx_a=3+k;tmp[k].rx_b=4+k;tmp[k].tx_client=5+k;
         tmp[k].dup_drop=2;tmp[k].dish_first=1;tmp[k].lte_first=2;tmp[k].same_path_pass=3;}
